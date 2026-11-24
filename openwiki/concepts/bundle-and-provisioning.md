@@ -58,7 +58,7 @@ A bundle is plain JSON with two required top-level members — `manifest` and
     "file_count": 14,
     "provenance": {
       "content_hash": "sha256:…",                   // over the canonical file serialization
-      "exporter": "@gregiteen/ssss-cli@0.14.2"
+      "exporter": "@gregiteen/ssss-cli@0.14.6"
     }
   },
   "files": [ { "path": "assistants/concierge.md", "content": "---\n…" }, ... ]
@@ -188,7 +188,7 @@ of files, which makes the `content_hash` stable and the bundle diffable.
 path. When a prefix is applied it remaps each file's `slug` and `id` to a
 deterministic, prefix-scoped value (`sha256(workspace_id + ':' + slug)`,
 truncated), sets `workspace_id`, and rewrites both frontmatter reference paths
-and body `[[links]]`/`[text](rel.md)` links to follow the remap. Every internal
+and body `[[links]]`/``[text](rel.md)`` links to follow the remap. Every internal
 link that resolved in the source must resolve in the target after the move, or
 provision fails closed — a `[[ref]]` that points at a file not present in the
 bundle is a **dangling link** and the plan is rejected.
@@ -258,17 +258,14 @@ replay.
 - `ssss provision`, `ssss import` — see `docs/help/provision.md`,
   `docs/help/import.md`.
 - The bundle/provisioning vocabulary is declared in
-<!-- openwiki: broken internal link [../registry/core.json] file "../registry/core.json" does not exist. Fix the href or restore the target, then delete this comment. -->
-  [`registry/core.json`](../registry/core.json) under the `bundle` and
+  `registry/core.json` under the `bundle` and
   `provisioning` contracts.
 - The canonical reference bundle lives at
-<!-- openwiki: broken internal link [../conformance/reference-bundle.ucw.json] file "../conformance/reference-bundle.ucw.json" does not exist. Fix the href or restore the target, then delete this comment. -->
-  [`conformance/reference-bundle.ucw.json`](../conformance/reference-bundle.ucw.json)
+  `conformance/reference-bundle.ucw.json`
   and is round-tripped by `ssss conformance --engine`.
 
 See also the [Operation Contract](operation-contract.md) (§6 envelopes and the
 engine replay path), [Registry & portability](registry-and-portability.md)
 (§5.5 portability classes and the registry), and
-<!-- openwiki: broken internal link [../operations/conformance-and-testing.md] file "../operations/conformance-and-testing.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[Conformance & testing](../operations/conformance-and-testing.md) (the
+Conformance and testing (the
 shared fixture suite and the reference-bundle round-trip).

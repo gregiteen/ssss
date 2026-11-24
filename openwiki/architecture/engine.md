@@ -1,61 +1,35 @@
 ---
-type: architecture  
-title: SSSS Engine Architecture  
-description: Core architecture and components of the SSSS engine  
-tags: [architecture, engine]  
-generated: { by: "openwiki/0.7.3", at: "2026-11-05T03:00:17.523Z" }
+type: architecture
+title: SSSS Engine Architecture
+description: The src/engine.mjs compatibility façade over the shared kernel
+tags: [architecture, engine]
 ---
 
 ## Overview
 
-The SSSS Engine is the central component responsible for executing workflows and managing the lifecycle of tasks within the system. It is designed to handle complex operations efficiently while ensuring reliability and scalability.
+`src/engine.mjs` is a compatibility façade for the pre-0.9 `createEngine().processOperation()` API. It holds no mutation logic of its own: every operation is delegated to the shared kernel (`src/kernel.mjs`). New hosts should import `@gregiteen/ssss-cli/kernel` directly.
 
-## Key Components
+## What the façade adds
 
-### 1. **Task Scheduler**
+- **Kernel binding.** `createEngine(options)` loads the registries (`options.registrySet`, or `loadRegistries(options.registryDir)`, optionally scoped by `registryNames`), builds a validator, and lazily creates one kernel per vault root, event-log directory and mode (`write` or `preview`). Each kernel is backed by `FileSystemVfs` and `JsonlEventStore`.
+- **Dry runs.** A `dry_run` envelope binds a preview kernel whose storage is opened with `createRoot: false`. A preview creates no vault or event directories (behavior since 0.14.5).
+- **Legacy principals.** Unless `options.verifyPrincipal` is supplied, `envelope.actor.role` is mapped to a principal. `system` and `admin` get `*:*`. Other roles read `roles/<role>/ROLE.md` and translate `permissions` through `legacyRoleCapabilities`, which expands `write:<type>`, `*:<type>`, `write:*` and `*:*` into the kernel's `<qualified_type>:<action>` capabilities. A missing role file or an unparseable one grants nothing (fail-closed).
+- **Legacy leases.** When `options.leaseStore` is a string path, `LegacyLeaseAdapter` reads `<workspace>/<sha256(target)>.lease.json` files. It reports whether a lease is required for a path and verifies `lease_id`. Expired leases are accepted.
+- **Response shape.** The `ssss:` prefix is stripped from `validation.type` so pre-0.9 callers still see unqualified types.
 
-The Task Scheduler manages the execution of tasks based on predefined schedules or triggers. It ensures that tasks are executed in a timely manner and handles retries in case of failures.
+## Exports
 
-### 2. **Workflow Executor**
+| Export | Purpose |
+|---|---|
+| `createEngine(options)` | Returns `{ processOperation, recover, resolveContainedPath, _types, _registry }` |
+| `resolveContainedPath(vaultRoot, vfsPath)` | Rejects empty, absolute, backslash, NUL, `.` or `..` path segments, and any target outside the vault root |
+| `legacyRoleCapabilities(permissions, registrySet)` | Converts pre-0.9 role permissions to capabilities |
 
-The Workflow Executor orchestrates the execution of workflows, coordinating the sequence of tasks and managing dependencies between them. It ensures that workflows are executed according to their defined logic.
-
-### 3. **State Manager**
-
-The State Manager is responsible for maintaining the state of running workflows and tasks. It ensures that the system can recover from failures by persisting state information.
-
-### 4. **Error Handler**
-
-The Error Handler manages exceptions and errors that occur during task or workflow execution. It implements strategies such as retries, fallbacks, and notifications to handle errors gracefully.
-
-## Entrypoints
-
-The main entrypoints for the SSSS Engine are defined in `src/engine.mjs`. These include functions for starting tasks, managing workflows, and handling system events.
+`engine.recover(vaultRoot)` resolves commit intents that a crashed writer left behind.
 
 ## Relationships
 
-The SSSS Engine interacts with several other components within the system:
-
-- **Kernel**: The engine relies on the kernel for low-level system operations and resource management.  
-<!-- openwiki: broken internal link [../kernel.md] file "../kernel.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  → See [Kernel Architecture](../kernel.md) for details.
-
-- **Contracts**: The engine uses contracts to define the interfaces and protocols for task execution and workflow management.  
-<!-- openwiki: broken internal link [../concepts/contracts.md] file "../concepts/contracts.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  → See [Contracts Concepts](../concepts/contracts.md) for details.
-
-- **Lifecycle Management**: The engine integrates with the lifecycle management system to handle the initiation, execution, and termination of workflows.  
-<!-- openwiki: broken internal link [../workflows/lifecycle.md] file "../workflows/lifecycle.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-  → See [Workflow Lifecycle](../workflows/lifecycle.md) for details.
-
-## Configuration
-
-The SSSS Engine can be configured via the `package.json` file, where settings such as task retry limits and workflow concurrency are defined.
-
-## Evidence
-
-- **Task Scheduler**: Defined in `src/engine.mjs#L20-L48`.  
-- **Workflow Executor**: Defined in `src/engine.mjs#L50-L82`.  
-- **State Manager**: Defined in `src/engine.mjs#L84-L120`.  
-- **Error Handler**: Defined in `src/engine.mjs#L122-L160`.  
-- **Configuration**: Specified in `repo://package.json`.
+- The ordering and semantics of an operation live in the kernel. See [Operation contract](../concepts/operation-contract.md).
+- Registry loading and primitive resolution come from `src/registry.mjs`. See [Registry and portability](../concepts/registry-and-portability.md).
+- Host integration surfaces are described in [Host adapters](../integrations/host-adapters.md).
+- System-level view: [Architecture](../architecture.md).

@@ -27,6 +27,8 @@ SSSS provides:
 - **Portability classification**: Primitive categorization for safe vault sharing
 - **Bundle format and provisioning**: Package and deploy vaults across environments
 
+Current release: `@gregiteen/ssss-cli` 0.14.6 (CLI entrypoint `scripts/ssss.mjs`). Run `ssss --help` for the full command list.
+
 ## Getting Started
 
 ### Installation
@@ -48,9 +50,11 @@ This scaffolds a starter vault and runs conformance tests.
 | `ssss export <vault>` | Create a portable bundle |
 | `ssss import <bundle>` | Deploy a bundle into a vault |
 | `ssss semantic <vault>` | Build semantic index |
+| `ssss provision <bundle>` / `ssss upgrade <bundle>` | Plan an install, or move an installed bundle to a new version |
+| `ssss serve` / `ssss bridge` | Run operations over HTTP or stdin/stdout JSON |
+| `ssss conformance --engine` | Run the canonical conformance suite |
 
-<!-- openwiki: broken internal link [../architecture.md] file "../architecture.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-For more details, see the [Architecture Overview](../architecture.md).
+For more details, see the [Architecture Overview](architecture.md).
 
 ## Next Steps
 

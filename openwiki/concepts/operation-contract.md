@@ -37,8 +37,7 @@ verified:
 The Operation Contract (spec §6) is the only path by which a Markdown vault is
 mutated. A caller submits one of four envelope types — `operation`, `patch`,
 `event`, or `delete` — and the shared mutation kernel in
-<!-- openwiki: broken internal link [../src/kernel.mjs] file "../src/kernel.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-[`src/kernel.mjs`](../src/kernel.mjs) owns the ordering and semantics that turn
+`src/kernel.mjs` owns the ordering and semantics that turn
 that envelope into either a committed canonical event or a symbolic failure code.
 Adapters (VFS, event store, idempotency store, lease store, authorizer,
 projection coordinator, resource coordinator) implement mechanics only; the
@@ -56,8 +55,7 @@ for where the kernel sits in the stack.
 | `delete` | Tombstoning removal of a replace-type file | `vfs.remove` with the current version as precondition |
 
 The contract primitives are declared in
-<!-- openwiki: broken internal link [../registry/core.json] file "../registry/core.json" does not exist. Fix the href or restore the target, then delete this comment. -->
-[`registry/core.json`](../registry/core.json) under `contract_primitives`:
+`registry/core.json` under `contract_primitives`:
 `operation`, `patch`, `event`, `delete`, and `lease`. An `operation` on a path
 that ends with `/index.md` is a special case: the kernel resolves it to a
 synthetic `index` definition (qualified `ssss:index`, no registry entry) and
@@ -314,8 +312,7 @@ silently lost. A live writer's intent is never touched: the intent journal's
 per-path lock and the `INTENT_LOCK_DEFAULTS` (40 s timeout, 5 min stale
 threshold) ensure recovery never rolls back a commit that is still running.
 
-<!-- openwiki: broken internal link [../workflows/mutation-commit.md] file "../workflows/mutation-commit.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-See [Mutation commit](../workflows/mutation-commit.md) for the operational view
+See Mutation commit (above) for the operational view
 of this pipeline.
 
 ## The legacy role → capability translation
@@ -415,9 +412,7 @@ that satisfy these contracts; it never forks the kernel. See
   enforces.
 - [Host adapters](../integrations/host-adapters.md) — the VFS, event, lease, and
   idempotency adapter contracts.
-<!-- openwiki: broken internal link [../workflows/mutation-commit.md] file "../workflows/mutation-commit.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Mutation commit](../workflows/mutation-commit.md) — the operational view of
+- Mutation commit (above) — the operational view of
   this pipeline.
-<!-- openwiki: broken internal link [../docs/help/roles.md] file "../docs/help/roles.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`docs/help/roles.md`](../docs/help/roles.md) — the fail-closed RBAC model and
+- `docs/help/roles.md` — the fail-closed RBAC model and
   the `system`/`admin`/absent role behaviors.

@@ -17,8 +17,7 @@ implementations shipped in `src/` (memory and filesystem variants), with the
 cross-process file-lock semantics that make the filesystem variants safe to
 share across processes on one filesystem. The kernel wiring is described in
 [Architecture](../architecture.md) and the commit sequence in
-<!-- openwiki: broken internal link [../workflows/mutation-commit.md] file "../workflows/mutation-commit.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-[Mutation commit](../workflows/mutation-commit.md).
+[Operation contract](../concepts/operation-contract.md).
 
 ```mermaid
 sequenceDiagram
@@ -410,6 +409,5 @@ Each adapter ships a contract runner (`runVfsContract`,
 `runIdempotencyContract`, `runLeaseContract`, `runIntentJournalContract`,
 `runProjectionContract`) invoked by `ssss adapter conformance`
 (`scripts/cmd-adapter.mjs`) and the kernel/adapter/UI conformance in
-<!-- openwiki: broken internal link [../operations/conformance-and-testing.md] file "../operations/conformance-and-testing.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-`scripts/conformance-09.mjs`. See [Conformance and testing](../operations/conformance-and-testing.md)
+`scripts/conformance-09.mjs`. See the conformance suite (`conformance/README.md`)
 for the suites and how to run them against the reference engine or a live host.

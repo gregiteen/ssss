@@ -1,8 +1,8 @@
 {
-  "updatedAt": "2026-11-09T22:02:17.077Z",
+  "updatedAt": "2026-11-24T23:59:14.854Z",
   "command": "update",
-  "gitHead": "4d458491e5de4c337429e143bc728b07f2fc9460",
-  "model": "deepseek/deepseek-chat",
-  "status": "complete",
+  "gitHead": "35509fb23b3af380e17e6087ba78f623e2942176",
+  "model": "sonnet",
+  "status": "completed",
   "language": "en"
 }

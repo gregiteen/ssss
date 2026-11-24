@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.6] - 2026-11-24
+### Changed
+- Documentation only. The repository wiki under `openwiki/` is refreshed against the 0.14.5 source, and its two run-state files (`openwiki/.refresh-attempt.json`, `openwiki/.generation.json`) are no longer tracked. The engine, registry, schemas and spec are unchanged from 0.14.5.
+
 ## [0.14.5] - 2026-11-07
 ### Fixed
 - **A dry run no longer changes anything on disk.** Previewing an operation used to create the vault and event directories, take intent locks, run commit recovery and store an idempotency record. A preview now opens storage without creating it, reads a missing event directory as empty, and writes none of those.
