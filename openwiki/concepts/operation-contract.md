@@ -27,6 +27,9 @@ sources:
   - id: openwiki-source-61e0fc596689d9db572d90ab
     resource: repo://src/vfs.mjs
 generated: { by: "openwiki/0.7.3", at: "2026-11-05T03:00:17.523Z" }
+verified:
+  - by: openwiki/0.7.3
+    at: 2026-11-07T21:30:52.865Z
 ---
 
 # Operation Contract & mutation kernel

@@ -7,8 +7,6 @@ verified:
   - by: openwiki/0.7.3
     at: 2026-11-07T21:30:52.865Z
 sources:
-  - id: openwiki-source-8037e2358a2c4f9b2c722a11
-    resource: repo://AGENTS.md
   - id: openwiki-source-144fe0acf160c16ff2dd7859
     resource: repo://docs/help/overview.md
   - id: openwiki-source-5b54a58d1b51cd490b0e7162

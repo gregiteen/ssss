@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bfe7b886b7f78e4d74396af660a0ef7fedb5b782db7a997fc670886a3fd61eb3",
+  "pageVersion": "sha256:ec10a24b626aab1ad41cb05b95ffa5a419b1ab85c3059eaafd53a04cf7ab7f10",
   "claims": [
     {
       "id": "claim_574fe69135004b04a7658c549771cbcd",
@@ -13,20 +13,6 @@
         {
           "resource": "repo://package.json#L1-L93",
           "version": "repo-lines-v1:sha256:b133d1bac02edabd8beb0b2584ad7562a774356f5bd501b3fd0c3b9032f25b8e:eyJzZWxlY3RlZExpbmVDb3VudCI6OTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxZTY1MzcxNWVkNmIyNmU3ZmVhNjllNGMxYjgzODk1NWY4MzUyNjZiNTUwMDQyZWVjNTY4ZWVkNjA4ZWI1M2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoxLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_74b9dcfc7edc40ca8486a947724c0e82",
-      "statement": "The repo contains two distinct layers: the SSSS reference implementation (spec/registry/schemas/kernel/engine/runtime/semantic/bundle) and the Total Recall brain/IDE operational layer (IDE instruction injection, memory, skills, credentials) driven by the Total Recall CLI and plugins.",
-      "evidence": [
-        {
-          "resource": "repo://AGENTS.md#L1-L412",
-          "version": "repo-lines-v1:sha256:3f3f79df0a40d20bc339784c340440a99bbdf01daeeddbcab0fa50bb3b96347d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhNzBjMjBkMjJhMzdmOTQwYjYxYWRhNzE2NjRkZjMyNjgwNTJiZTg3YjkxZmJlOTEzNTQ0N2JkMDI4MmQ1NGU2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1YTMwNjJlNmY4NzVjZTQ1NGMwOTY1OGU0ZjcxNjdlMjk4MjNjOTMxZTMzYWFiYzcxYzc4NmI1OWFhNjFiMGM2In0"
-        },
-        {
-          "resource": "repo://README.md#L1-L140",
-          "version": "repo-lines-v1:sha256:439e5e6f6aa9246cdbfecf4649e5e73bf44d3811ca2165ab768ba7c1dcadf41b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MDE4ZWJlZGYxOWJhNjAyNjM2MDYxZGYwY2YzNDQ0NTY0Y2JmNmZlN2RjYzgyYmIwNTAzMDQwZjQ2MjgwMDRiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0N2MwNmM1NjFkNWMzMjczNDM2ODUyNjhhNDZiMzM5MWYzOTk4ZWVlODkwZDJiZTUxZjBkMjFjYzRhNTNhZTZkIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMzA0NTU4ZDhjMzNlOGNhY2U1NDEwMDAzYTBmMzExN2Q4NDIyYTdkMGE5ZDY4YWRkNjQ5MGYwYzhlZWQxY2FmIn0"
         }
       ]
     },
@@ -71,20 +57,6 @@
         {
           "resource": "repo://package.json#L6-L45",
           "version": "repo-lines-v1:sha256:6e1da3a98ed9640f8f32b116b346348daa862b7fd7abf27632310e2075a9986f:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjMDViYjlmNGE4Yjk4NDUxMGY4MTVhNWZjNDA3OGQ3N2M1YTIwZTkzZjMzNzNkYzVkZGU0YTM0MWQxYjQwYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkNWNkMmZiNGYzZGY4ODQ1MTUyNTViMzk1MjNmMmY4YjU0NzJiZWVhOWY1NjZmZmNhMjA0ZGI4MDI1NjEwNDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY3MWQ1NTM0ZjVkODNjOTljODhhZWIyMjhmZWI2NDI1NjFmMzFkYmRkZjMyNzdkMjM2Yzc5ZDk4MWE1NjI1MDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBlYWUwMmMxODYwZWY3YzA3ZDdiNTMzYjVlZGMyNTNjODRiZTZmNjNkNjU0NjJkNmYyZWIzYjQzOTFiNTZjYTEifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_a502ea4b4b3a48958d1b0fbd05503abb",
-      "statement": "Credentials must never be placed in OpenWiki pages or compiled IDE instruction files; they are handled exclusively through the Total Recall auth plugin (total-recall auth secret set/get/rotate/audit), which resolves a single per-host store and follows TR_SECRETS_BRAIN as the only store override.",
-      "evidence": [
-        {
-          "resource": "repo://AGENTS.md#L20-L24",
-          "version": "repo-lines-v1:sha256:6acc33ee006893a5fff023cc0eb02614264c578736d2e39084080e404f075beb:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGMzMjM2MTVlMTFlMmU3Njk4NjdiOGU3YWMyN2Q5OGIyZmQyOTM2MzBhMTgyMzA1NTk2YmZkZTRkOTcxNDFiOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjIyNDI1YTUxMTI4MTA2ZTQxNDVhMTE1ZmZjMmY1ZDQ2YTlkMmUxM2U0MjBmN2Y1NmY2YWNiOTM4MjRiZjgxMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDAxZjJlYzE3NTkzYzEwNTRlYjQ2MzY3ZDg0NTNlZjI0YTE3M2NlOTZiNzExN2Q5MWY5YTY4ZDQ0ZmVmOGIwMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDAxZjJlYzE3NTkzYzEwNTRlYjQ2MzY3ZDg0NTNlZjI0YTE3M2NlOTZiNzExN2Q5MWY5YTY4ZDQ0ZmVmOGIwMSJ9"
-        },
-        {
-          "resource": "repo://AGENTS.md#L364-L364",
-          "version": "repo-lines-v1:sha256:94eb8b62367b63f7c26f64481a580f318e29d19fdf698a3afd7901cd498127ed:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTRlYjhiNjIzNjdiNjNmN2MyNmY2NDQ4MWE1ODBmMzE4ZTI5ZDE5ZmRmNjk4YTNhZmQ3OTAxY2Q0OTgxMjdlZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTRlYjhiNjIzNjdiNjNmN2MyNmY2NDQ4MWE1ODBmMzE4ZTI5ZDE5ZmRmNjk4YTNhZmQ3OTAxY2Q0OTgxMjdlZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2MzY2QwMDUzOTEzNDQzZjgyMmExNDk0ZjcwNGFmNmQ0MTM5MGIyMzgzY2Q1YzJhMjBlYzQzZmIyZDllM2Y0NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWYwZTI0MzMwYTRjMDg2MThhOGI1MGI2NTcxZGIyMzJhNzBiYTZiZTA2MjVmM2EyMmIxZTIxOTgyY2EyMThlZSJ9"
         }
       ]
     },
