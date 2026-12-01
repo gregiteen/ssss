@@ -8,6 +8,7 @@ tags: [ssss, operations, index]
 # SSSS operations index
 
 - [Conformance and testing](conformance-and-testing.md)
+- [Event log indexes](event-log-indexes.md)
 - [Release artifacts](release-artifacts.md)
 
 Sources: `package.json:65`, `scripts/release.sh:83`.

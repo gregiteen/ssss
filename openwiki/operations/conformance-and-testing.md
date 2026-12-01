@@ -24,8 +24,9 @@ See `package.json:65`, `scripts/conformance.mjs:1547`,
 
 In the source checkout, `npm test` runs `ssss conformance --engine` through
 the source runner, followed by checks for working-directory independence,
-event streaming, front matter, commit durability, and public repository
-contents. See `package.json:65`.
+event streaming, event indexes (`scripts/check-event-indexes.mjs`), front matter,
+commit durability, and public repository contents. See `package.json:67`.
+Event index maintenance is described in [Event log indexes](event-log-indexes.md).
 
 ## Reference bundle round-trip
 

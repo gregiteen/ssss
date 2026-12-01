@@ -145,28 +145,52 @@ The event store is an append-only log of canonical immutable events
 The reference file implementation stores one JSONL log per workspace at
 `<root>/<workspace_id>.jsonl`, created mode `0600`.
 
-**Append path** (`append` → `withFileLock('<file>.lock', …)`): under the lock,
-build the duplicate index, rotate if oversized, append the line, `fsync` the fd,
-and (for a fresh log) `fsyncDirectory` the root. The append is the commit point:
-it is on disk before success is reported. The index is cached only when the
-file grew by exactly this line on the same inode; after a rotation the cache is
-invalidated and the next append rebuilds from archives.
+**Append path** (`append` → `withFileLock('<file>.lock', …)`, `src/events.mjs:422`):
+under the lock, load the duplicate index in writer mode, check the `event_id`,
+rotate if oversized, append the line with `O_APPEND`, `fsync` the fd, and (for a
+fresh log) `fsyncDirectory` the root. The append is the commit point: it is on
+disk before success is reported. The writer advances its cached live cursor only
+when the file grew by exactly this line on the same inode (`#appendLocked`,
+`src/events.mjs:426`). Otherwise the next append re-reads the live log.
 
-**Duplicate index** (`#index`): a per-log in-memory set of `event_id`s and a map
-of first-occurrence idempotency-key offsets. The index records the `stat` of the
-bytes it covers; any change (another store instance, another process, or a
-replaced file) rebuilds it. Uniqueness spans the live log **and** every archive
-segment, so rotation can never let a recorded `event_id` be appended again.
-Readers outside the append lock pass `partialTail` to skip a writer's in-flight
-final line (marked `complete: false`) rather than fail to parse.
+**Duplicate index** (`#index`, `#syncArchives`, `loadIndex`): the store keeps, per
+workspace, a set of `event_id`s and a map of first-occurrence idempotency-key
+locations. Closed archive segments contribute their own verified index, and the
+live log contributes a cursor that records the `stat` and byte offset it covers.
+A warm writer that sees the same live inode grow reads only the new suffix. A
+fresh store instance, or one that sees the live inode replaced, rebuilds the live
+part from the log. Uniqueness spans the live log **and** every archive segment,
+so rotation can never let a recorded `event_id` be appended again. Readers
+outside the append lock pass `partialTail` to skip a writer's in-flight final
+line (marked `complete: false`) rather than fail to parse (`src/events.mjs:143`).
 
-**Rotation** (`#rotate`): when a live log exceeds `maxBytes` (default 32 MiB,
-`SSSS_EVENT_MAX_BYTES`; `0` disables), it is **renamed**—never rewritten or
-truncated—to `<workspace>.<seq>.jsonl` (zero-padded sequence continuing from the
-highest existing archive, so a manually removed segment cannot cause a
-collision). Rotation happens under the append lock before writing, so the live
-log never exceeds the cap by more than one line. If the rename fails the
+**Archive index sidecars**: each closed segment `<workspace>.<seq>.jsonl` has a
+derived sidecar `<workspace>.<seq>.jsonl.index.json` (`archiveIndexPath`,
+`src/events.mjs:99`; `readArchiveIndex` at `src/events.mjs:179`;
+`publishArchiveIndex` at `src/events.mjs:200`). The sidecar
+holds `{ body, checksum }`, where `checksum` is the SHA-256 of `body`. `body`
+records the segment's fingerprint (`dev`, `ino`, `size`, `mtimeMs`, `ctimeMs`),
+the SHA-256 digest of the segment bytes, its `event_id`s, and its idempotency-key
+offsets. A sidecar is used only when its checksum and fingerprint match the
+segment; otherwise the segment is scanned again. A writer publishes a repaired
+or missing sidecar (temp file, `fsync`, rename, directory `fsync`). A reader
+keeps the rebuilt index in memory and writes nothing. Sidecars are never the
+source of truth: deleting one only costs a rescan.
+
+**Rotation** (`#rotate`, `src/events.mjs:306`): when a live log exceeds `maxBytes`
+(default 32 MiB, `SSSS_EVENT_MAX_BYTES`; `0` disables), it is **renamed**—never
+rewritten or truncated—to `<workspace>.<seq>.jsonl` (zero-padded sequence
+continuing from the highest existing archive, so a manually removed segment
+cannot cause a collision). Rotation happens under the append lock before writing,
+so the live log never exceeds the cap by more than one line. The writer publishes
+the sidecar for the closed segment and merges its entries into the cached index,
+so the next live log starts empty without a rescan. If the rename fails, the
 oversized log is left in place and the next append retries.
+
+**Maintenance** (`maintainArchiveIndexes`, `src/events.mjs:464`): builds or verifies
+the sidecars for closed segments without taking the append lock. It hashes each
+segment and compares the digest with its sidecar. The command-line front end is
+documented in [Event log indexes](../operations/event-log-indexes.md).
 
 **Replay order** is archives-then-live, oldest archive first. A plain
 alphabetical sort is avoided because `default.0001.jsonl` would sort before
@@ -352,23 +376,51 @@ file, so at most one racer wins:
 
 ### `withFileLock` semantics
 
-`withFileLock(lockPath, fn, { timeoutMs, staleMs, createDir })`:
+`withFileLock(lockPath, fn, { timeoutMs, staleMs, createDir })`
+(`src/file-lock.mjs:198`). Its recovery directory is `<lockPath>.reapers`.
 
-- **Acquire:** create the lock with `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW`, write
-  `{ pid, host, acquired_at }`, and return its `fstat` as proof of ownership.
+- **Acquire:** create the lock with `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` and write
+  a holder record: `{ pid, host, scope, token, acquired_at, process_start }`
+  (`tryAcquire`, `src/file-lock.mjs:110`). `scope` is a hash of the hostname, and
+  on Linux also the boot ID and PID namespace. `process_start` is the holder's
+  start time from `/proc/<pid>/stat` on Linux or `ps -p <pid> -o lstart=` on
+  macOS, when readable. The open descriptor's `fstat` is the proof of ownership.
   `O_NOFOLLOW` refuses a symlinked lock (`ELOOP` → "not a regular file").
+  A waiter does not create a lock while any reaper marker is pending in the
+  recovery directory. Markers left by dead local processes do not count.
 - **Wait:** exponential backoff (jittered, capped at 50ms) until acquired or the
   deadline.
-- **Break stale:** a lock is broken when its holder is on the same host and no
-  longer running (`process.kill(pid, 0)` → `ESRCH`), or when the lock's mtime is
-  older than `staleMs`. Breaking renames the lock aside (so only one breaker
-  wins), restores it if a live holder replaced it mid-break (different inode),
-  and removes the stale copy.
-- **Release:** `unlink` only if the lock is still the same file (same
-  `dev`/`ino`/`mtime`); a lock broken as stale and re-taken by another holder is
-  a different file and is left alone.
-- **Timeout:** after `timeoutMs` (default 40s) throw
-  `FileLockTimeoutError` (`SSSS_LOCK_TIMEOUT`).
+- **Heartbeat:** while the callback runs, a per-process worker thread
+  (`src/file-lock-heartbeat.mjs`) refreshes the lock's mtime every
+  `max(1, min(10000, floor(staleMs / 3)))` ms. A refresh changes the mtime only
+  when the token in the file it opened matches the holder's token, so a
+  replacement holder's lock is never refreshed under the old token. The worker
+  runs while the owner's JavaScript thread is blocked in synchronous I/O. The
+  owner posts the stop message before it releases the lock. A refresh already in
+  flight can still touch the inode it verified, which is the owner's own lock.
+- **Reap (`mayReap`, `src/file-lock.mjs:96`):**
+  - A holder on the same host, with a matching `scope` and a valid PID, is reaped
+    when it is marked `abandoned: true` or its PID no longer exists
+    (`process.kill(pid, 0)` → `ESRCH`). A live local holder is never reaped
+    because its mtime is old. Only when its mtime is older than `staleMs` and its
+    PID now has a different `process_start` (PID reuse) is it reaped.
+  - Any other holder, including a remote host or an unreadable record, is reaped
+    when the mtime is older than `staleMs`.
+  Reaping is not serialized. Each reaper publishes a marker directory
+  `<lockPath>.reapers/<scope>.<pid>.<uuid>`, re-reads the lock, and unlinks it
+  only if it is still the same inode with the same mtime. Several reapers may
+  run at once. The inode and mtime check, not a lock, keeps a replacement holder
+  safe. Markers left by dead local processes are removed.
+- **Abandon:** if a waiter gives up after it has created the lock, it rewrites
+  the holder record with `abandoned: true`, so another waiter may reap it at
+  once.
+- **Release:** `unlink` only if the path still refers to the same `dev`/`ino`
+  (`release`, `src/file-lock.mjs:184`). The descriptor is always closed. A lock
+  reaped and re-taken by another holder is a different inode and is left alone.
+- **Timeout:** after `timeoutMs` (default 40s) throw `FileLockTimeoutError`
+  (`SSSS_LOCK_TIMEOUT`). The message names the observed holder's PID and age,
+  for example `Timed out waiting for lock 'x.jsonl.lock' (holder PID 4242, age 3100 ms).`
+  Age comes from `acquired_at`, or from the mtime when that is missing.
 
 Defaults: `FILE_LOCK_DEFAULTS = { timeoutMs: 40_000, staleMs: 30_000 }`. Intent
 locks override to `{ timeoutMs: 40_000, staleMs: 5 * 60_000 }`. Each adapter
@@ -397,11 +449,12 @@ fail rather than append a second event.
 - Locks are advisory: only writers using these adapters take them. Older
   writers from `@gregiteen/ssss-cli` ≤ 0.9.1 do not.
 - Network filesystems must support exclusive create (`O_EXCL`).
-- Dead-holder detection assumes processes that share the filesystem have
-  distinct hostnames (containers with the same hostname and separate pid
-  namespaces would look dead to each other). Stale detection compares the lock's
-  mtime with the local clock, so hosts' clocks must agree to well within
-  `staleMs`.
+- Local liveness protection requires a common host and PID namespace. The
+  `scope` in the holder record separates hosts, and on Linux separates boot IDs
+  and PID namespaces. Holders with a different scope are judged by mtime only.
+- Remote heartbeat expiry compares the lock's mtime with the local clock, so
+  hosts' clocks must agree to well within `staleMs`.
+- Symlinked lock files are refused (`src/file-lock.mjs:55`).
 
 ## Conformance
 
