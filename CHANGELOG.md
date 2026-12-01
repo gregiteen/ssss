@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- File-backed event writers load indexes for closed archives and read only newly
+  appended bytes when catching up on the live log.
+- File-adapter locks protect a live local holder through a slow commit, recover
+  dead owners, and include the holder's PID and age in timeout messages.
+
+### Behavior changes hosts should check
+
+- Run `ssss events index <vault>` once to backfill closed archive indexes while
+  writers are active. Add `--check` for read-only verification.
+
 ## [0.14.6] - 2026-11-24
 ### Changed
 - Documentation only. The repository wiki under `openwiki/` is refreshed against the 0.14.5 source, and its two run-state files (`openwiki/.refresh-attempt.json`, `openwiki/.generation.json`) are no longer tracked. The engine, registry, schemas and spec are unchanged from 0.14.5.

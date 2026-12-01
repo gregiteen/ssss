@@ -8,7 +8,14 @@ import { execFileSync } from 'node:child_process';
 const NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const CREATE_EXCLUSIVE = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW;
 const HOST = os.hostname();
-const HOST_ID = crypto.createHash('sha256').update(HOST).digest('hex').slice(0, 16);
+let scope = HOST;
+if (process.platform === 'linux') {
+  try {
+    const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    scope = `${HOST}:${boot}:${fs.readlinkSync('/proc/self/ns/pid')}`;
+  } catch { /* PID scope information can be restricted. */ }
+}
+const HOST_ID = crypto.createHash('sha256').update(scope).digest('hex').slice(0, 16);
 let ownStart;
 
 export const FILE_LOCK_DEFAULTS = Object.freeze({ timeoutMs: 40_000, staleMs: 30_000 });
@@ -72,7 +79,8 @@ function mayReap(snapshot, staleMs) {
   if (!snapshot) return false;
   const { holder, stat } = snapshot;
   const stale = Date.now() - stat.mtimeMs >= staleMs;
-  if (holder?.host === HOST && Number.isSafeInteger(holder.pid) && holder.pid > 0) {
+  if (holder?.host === HOST && (!holder.scope || holder.scope === HOST_ID)
+    && Number.isSafeInteger(holder.pid) && holder.pid > 0) {
     if (holder.abandoned === true || pidIsGone(holder.pid)) return true;
     // A local holder can block in synchronous I/O or be suspended. Its PID
     // takes precedence over heartbeat age, unless it has since been reused.
@@ -100,7 +108,7 @@ function tryAcquire(lockPath, createDir) {
   const stat = fs.fstatSync(fd);
   try {
     const holder = {
-      pid: process.pid, host: HOST, token: crypto.randomUUID(),
+      pid: process.pid, host: HOST, scope: HOST_ID, token: crypto.randomUUID(),
       acquired_at: new Date().toISOString(), process_start: (ownStart ??= processStart(process.pid) ?? null),
     };
     fs.writeFileSync(fd, JSON.stringify(holder));
@@ -193,7 +201,7 @@ export async function withFileLock(lockPath, fn, options = {}) {
     const now = Date.now() / 1000;
     try { fs.futimesSync(owned.fd, now, now); }
     catch { /* Same-host liveness still protects a holder during an I/O failure. */ }
-  }, Math.max(1, Math.floor(staleMs / 3)));
+  }, Math.max(1, Math.min(10_000, Math.floor(staleMs / 3))));
   heartbeat.unref();
   try { return await fn(); }
   finally {

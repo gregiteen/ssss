@@ -247,9 +247,12 @@ async function checkJsonlEventStoreIndex(root, principal, check) {
   const fresh = new JsonlEventStore(root);
   const batchBytes = await bytesReadFrom(log, async () => { for (let i = 0; i < 200; i++) await add(fresh, make()); });
   check('jsonl event store reads the log once for many appends from one instance', batchBytes === seeded, `read ${batchBytes} bytes; log was ${seeded}`);
+  const beforeForeignAppend = fs.statSync(log).size;
   await add(second, make());
+  const foreignAppendBytes = fs.statSync(log).size - beforeForeignAppend;
   const revalidateBytes = await bytesReadFrom(log, () => add(fresh, make()));
-  check('jsonl event store rebuilds its index after another writer appends', revalidateBytes > seeded);
+  check('jsonl event store indexes only the live tail after another writer appends',
+    revalidateBytes === foreignAppendBytes, `read ${revalidateBytes} bytes; tail was ${foreignAppendBytes}`);
 
   const other = [];
   for (let i = 0; i < 3; i++) other.push((await (i % 2 ? second : first).append(make('aaa'))).event_id);

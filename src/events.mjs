@@ -184,7 +184,7 @@ function readArchiveIndex(file, stat) {
     const { body, checksum } = JSON.parse(fs.readFileSync(fd, 'utf8'));
     if (typeof body !== 'string' || sha256(body) !== checksum) return null;
     const { version, source, digest, ids, missingId, keys } = JSON.parse(body);
-    if (version !== 1 || JSON.stringify(source) !== JSON.stringify(fingerprint(stat)) || !hashPattern.test(digest)
+    if (version !== 1 || JSON.stringify(source) !== JSON.stringify(fingerprint(stat)) || typeof digest !== 'string' || !hashPattern.test(digest)
       || !Array.isArray(ids) || !Array.isArray(keys) || !keys.every((entry) =>
         Array.isArray(entry) && typeof entry[0] === 'string' && Number.isSafeInteger(entry[1]) && entry[1] >= 0 && entry[1] < stat.size)) return null;
     const uniqueIds = new Set(ids);
@@ -233,12 +233,14 @@ function hashArchive(file, stat) {
 }
 
 /** Parse the single log line that starts at `offset`, or null if it is gone. */
-function readEventAt(file, offset) {
+function readEventAt(file, offset, expected) {
   let fd;
   try { fd = openLog(file, fs.constants.O_RDONLY | NOFOLLOW); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   try {
-    const size = fs.fstatSync(fd).size;
+    const stat = fs.fstatSync(fd);
+    if (expected && !sameFile(expected, stat)) return null;
+    const size = stat.size;
     const buffer = Buffer.alloc(16 * 1024), chunks = [];
     for (let position = offset; position < size;) {
       const read = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
@@ -405,9 +407,9 @@ export class JsonlEventStore {
       try {
         const state = this.#index(file, false);
         const live = state.live?.keys.get(idempotencyKey);
-        const entry = state.keys.get(idempotencyKey) ?? (live === undefined ? null : { file, offset: live });
+        const entry = state.keys.get(idempotencyKey) ?? (live === undefined ? null : { file, offset: live, stat: state.live.stat });
         if (!entry) return null;
-        const event = readEventAt(entry.file, entry.offset);
+        const event = readEventAt(entry.file, entry.offset, entry.stat);
         if (event?.idempotency_key === idempotencyKey && event.workspace_id === workspaceId) return event;
       } catch (error) {
         if (!(error instanceof LogChanged) || attempt === 1) throw error;
@@ -477,9 +479,10 @@ export class JsonlEventStore {
       report.archives++;
       report.bytes += stat.size;
       const index = readArchiveIndex(file, stat);
-      if (check) {
-        if (!index || hashArchive(file, stat) !== index.digest) report.current = false;
-      } else if (!index) {
+      const current = index && hashArchive(file, stat) === index.digest;
+      if (current) continue;
+      if (check) report.current = false;
+      else {
         publishArchiveIndex(file, loadIndex(file, stat), stat);
         report.rebuilt++;
       }

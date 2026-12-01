@@ -32,10 +32,14 @@ of that key fail rather than append a second event.
 
 ## Crashed holders
 
-A lock records its holder's pid and host. A waiter breaks the lock when the
-holder is on the same host and no longer running, or when the lock is older than
-`staleMs` (default 30 s). A waiter gives up after `timeoutMs` (default 40 s) with
-`SSSS_LOCK_TIMEOUT`. Both are adjustable per adapter:
+A lock records its holder's PID, host, owner token, and process start time where
+available. The holder refreshes the lock's heartbeat while it works. A waiter
+can recover a lock left by a dead local process or a reused PID. A known live
+local process retains the lock through long synchronous work. When local
+liveness is unavailable, the waiter uses the heartbeat and `staleMs` (default
+30 s). After `timeoutMs` (default 40 s), the waiter reports
+`SSSS_LOCK_TIMEOUT` with the observed holder's PID and age. Both are adjustable
+per adapter.
 
 ```js
 new JsonlEventStore(root, { lock: { timeoutMs: 10_000, staleMs: 15_000 } });
@@ -44,15 +48,30 @@ new FileSystemVfs(root, { lock: { timeoutMs: 10_000 } });
 
 Symlinked lock files are refused.
 
+## Index closed event logs
+
+Run `ssss events index /path/to/vault` once to backfill indexes for the vault's
+closed JSONL segments. Use `--workspace <id>` to limit the run, or
+`--event-log-dir <dir>` when the host sets a custom events directory.
+
+Maintenance can run alongside writers. It verifies the archive digest and
+writes derived `.jsonl.index.json` files through atomic replacement. The live
+log and the archived event bytes are untouched. Writers index each new segment
+when they close it and rebuild a missing or invalid sidecar when they encounter
+it. A warm writer catching up on the same live segment reads only the new
+suffix. A fresh writer loads the archive sidecars and the live log.
+
+Add `--check` for a read-only JSON report with the archive count, total archive
+bytes, and freshness. The command exits with status 1 if any listed archive
+needs an index.
+
 ## Limits
 
 - Locks are advisory: only writers using these adapters take them. Writers from
   `@gregiteen/ssss-cli` 0.9.1 and earlier do not.
 - Network filesystems must support exclusive create (`O_EXCL`).
-- Dead-holder detection assumes processes that share the filesystem have
-  distinct hostnames (containers with the same hostname and separate pid
-  namespaces would look dead to each other). Stale detection compares the lock's
-  mtime with the local clock, so hosts' clocks must agree to well within
-  `staleMs`.
+- Local liveness protection requires a common host and PID namespace. Remote
+  heartbeat expiry compares the lock's mtime with the local clock, so hosts'
+  clocks must agree to well within `staleMs`.
 
 See also: `ssss help leases`, `ssss help conformance`.
