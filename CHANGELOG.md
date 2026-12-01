@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.8] - 2026-12-01
+### Fixed
+
+- A warm event writer repairs missing or corrupt archive sidecars on its next
+  append, reusing the cached index when the archive is unchanged.
+- Event index maintenance uses each segment's recorded workspace to distinguish
+  closed archives from live logs for workspace IDs such as `team.2026`.
+
 ## [0.14.7] - 2026-12-01
 ### Fixed
 

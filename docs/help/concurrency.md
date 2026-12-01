@@ -55,11 +55,14 @@ closed JSONL segments. Use `--workspace <id>` to limit the run, or
 `--event-log-dir <dir>` when the host sets a custom events directory.
 
 Maintenance can run alongside writers. It verifies the archive digest and
-writes derived `.jsonl.index.json` files through atomic replacement. The live
+writes derived `.jsonl.index.json` files through atomic replacement. It uses the
+workspace recorded in each segment to distinguish archives from numbered live
+workspaces. The live
 log and the archived event bytes are untouched. Writers index each new segment
 when they close it and rebuild a missing or invalid sidecar when they encounter
-it. A warm writer catching up on the same live segment reads only the new
-suffix. A fresh writer loads the archive sidecars and the live log.
+it. Warm writers compare cached archive and sidecar metadata on append. With
+unchanged archives and sidecars, catch-up reads only the live suffix. A fresh
+writer loads the archive sidecars and the live log.
 
 Add `--check` for a read-only JSON report with the archive count, total archive
 bytes, and freshness. The command exits with status 1 if any listed archive

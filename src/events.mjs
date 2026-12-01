@@ -233,6 +233,26 @@ function hashArchive(file, stat) {
   } finally { fs.closeSync(fd); }
 }
 
+/** A numeric suffix can be a sequence number or part of a live workspace ID. */
+function belongsToArchive(file, stat, workspaceId) {
+  let fd;
+  try { fd = openLog(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NOFOLLOW); }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  try {
+    if (!sameFile(stat, fs.fstatSync(fd))) return false;
+    for (const { bytes, complete } of logRecords(fd, stat.size)) {
+      const text = bytes.toString('utf8');
+      if (!text.trim()) continue;
+      try { return JSON.parse(text)?.workspace_id === workspaceId; }
+      catch (error) {
+        if (!complete && error instanceof SyntaxError) return false;
+        throw error;
+      }
+    }
+    return false;
+  } finally { fs.closeSync(fd); }
+}
+
 /** Parse the single log line that starts at `offset`, or null if it is gone. */
 function readEventAt(file, offset, expected) {
   let fd;
@@ -338,16 +358,24 @@ export class JsonlEventStore {
 
   #syncArchives(workspaceId, state, write) {
     const archives = new Map();
-    let pending = false;
     for (const archive of this.#archives(workspaceId)) {
       const stat = logStat(archive);
       if (!stat) continue;
       const previous = state.archives.get(archive);
       const sidecarStat = fs.lstatSync(archiveIndexPath(archive), { throwIfNoEntry: false });
       const sameSource = previous && sameStat(stat, previous.stat);
-      if (sameSource && sameStat(sidecarStat, previous.sidecarStat)) {
-        archives.set(archive, previous);
-        continue;
+      if (sameSource) {
+        if (sameStat(sidecarStat, previous.sidecarStat)) {
+          archives.set(archive, previous);
+          continue;
+        }
+        if (write) {
+          // The cached canonical index still describes this archive. Restore
+          // its sidecar without trusting externally changed index contents.
+          previous.sidecarStat = publishArchiveIndex(archive, previous, stat).sidecarStat;
+          archives.set(archive, previous);
+          continue;
+        }
       }
       let part = readArchiveIndex(archive, stat);
       if (!part) {
@@ -355,7 +383,6 @@ export class JsonlEventStore {
         if (write) part = publishArchiveIndex(archive, part, stat);
         else part = { ...part, sidecarStat: null };
       }
-      pending ||= !part.sidecarStat;
       archives.set(archive, part);
     }
     // The usual rotation only extends the archive list. Reaggregate when a
@@ -369,7 +396,15 @@ export class JsonlEventStore {
     }
     for (const [file, part] of entries.slice(prefix ? state.archives.size : 0)) this.#mergeArchive(state, file, part);
     state.archives = archives;
-    state.pending = pending;
+  }
+
+  #archivesChanged(archives) {
+    for (const [archive, part] of archives) {
+      if (!sameStat(logStat(archive), part.stat)) return true;
+      const sidecar = fs.lstatSync(archiveIndexPath(archive), { throwIfNoEntry: false });
+      if (!sameStat(sidecar, part.sidecarStat)) return true;
+    }
+    return false;
   }
 
   #index(file, write) {
@@ -378,7 +413,8 @@ export class JsonlEventStore {
     const state = cached || { archives: new Map(), ids: new Set(), keys: new Map(), live: null };
     const stat = logStat(file);
     const previous = state.live;
-    if (!cached || !sameFile(previous?.stat, stat) || stat.size < previous.stat.size || (write && state.pending)) {
+    if (!cached || !sameFile(previous?.stat, stat) || stat.size < previous.stat.size
+      || (write && this.#archivesChanged(state.archives))) {
       this.#syncArchives(workspaceId, state, write);
     }
     if (!stat) state.live = null;
@@ -476,7 +512,8 @@ export class JsonlEventStore {
     const report = { archives: 0, bytes: 0, current: true, rebuilt: 0 };
     for (const file of archives) {
       const stat = logStat(file);
-      if (!stat) continue;
+      const owner = workspaceId ?? path.basename(file).replace(/\.\d+\.jsonl$/, '');
+      if (!stat || !belongsToArchive(file, stat, owner)) continue;
       report.archives++;
       report.bytes += stat.size;
       const index = readArchiveIndex(file, stat);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -266,17 +267,72 @@ async function verifyLocks(vault) {
   assert.deepEqual(entries.slice(3).sort(), ['three', ...racers].sort());
 }
 
+async function verifyMaintenanceWorkspaces(vault) {
+  const root = path.join(vault, '.events');
+  const archive = path.join(root, 'numbered.2026.0001.jsonl');
+  const live = path.join(root, 'numbered.2026.jsonl');
+  const partial = path.join(root, 'numbered.2027.jsonl');
+  const store = new JsonlEventStore(root, { ...options, maxBytes: 1 });
+  const numbered = (id) => ({ ...event(id), workspace_id: 'numbered.2026' });
+  await store.append(numbered('archive'));
+  await store.append(numbered('live'));
+  const archivedBytes = fs.readFileSync(archive, 'utf8');
+  const liveBytes = fs.readFileSync(live, 'utf8');
+  fs.writeFileSync(partial, '{"workspace_id":"numbered.2027",');
+  const index = `${archive}.index.json`;
+  fs.rmSync(index);
+
+  const stale = { archives: 1, bytes: Buffer.byteLength(archivedBytes), current: false, rebuilt: 0 };
+  assert.deepEqual(maintenance(vault, ['--check'], 1), stale);
+  assert.equal(fs.existsSync(index), false);
+  assert.deepEqual(maintenance(vault, ['--workspace', 'numbered']), { archives: 0, bytes: 0, current: true, rebuilt: 0 });
+  assert.deepEqual(maintenance(vault), { ...stale, current: true, rebuilt: 1 });
+  assert.deepEqual(maintenance(vault, ['--check', '--workspace', 'numbered.2026']), { ...stale, current: true });
+  assert.equal(fs.existsSync(`${live}.index.json`), false);
+  assert.equal(fs.existsSync(`${partial}.index.json`), false);
+  assert.equal(fs.readFileSync(archive, 'utf8'), archivedBytes);
+  assert.equal(fs.readFileSync(live, 'utf8'), liveBytes);
+}
+
+async function verifyWarmRepairs(vault) {
+  const root = path.join(vault, '.events');
+  const store = new JsonlEventStore(root, options);
+  const archive = path.join(root, 'workspace.0001.jsonl');
+  const archivedBytes = line(event('archived'));
+  fs.writeFileSync(archive, archivedBytes);
+  await store.append(event('warm'));
+  const index = `${archive}.index.json`;
+  const original = JSON.parse(fs.readFileSync(index, 'utf8'));
+  const current = { archives: 1, bytes: Buffer.byteLength(archivedBytes), current: true, rebuilt: 0 };
+
+  fs.rmSync(index);
+  let reads = await measure(root, () => store.append(event('after-deletion')));
+  assert.equal(reads.logs, 0, 'Warm deletion repair should reuse the cached archive');
+  assert.deepEqual(maintenance(vault, ['--check']), current);
+
+  const body = JSON.stringify({ ...JSON.parse(original.body), digest: '0'.repeat(64) });
+  const checksum = createHash('sha256').update(body).digest('hex');
+  fs.writeFileSync(index, JSON.stringify({ body, checksum }) + '\n');
+  reads = await measure(root, () => store.append(event('after-corruption')));
+  assert.equal(reads.logs, 0, 'Warm corruption repair should reuse the cached archive');
+  assert.deepEqual(maintenance(vault, ['--check']), current);
+  await assert.rejects(store.append(event('archived')), /Duplicate event_id/);
+  assert.equal(fs.readFileSync(archive, 'utf8'), archivedBytes);
+}
+
 if (process.argv[2] === '--worker') {
   await runWorker(...process.argv.slice(3));
 } else {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ssss-archive-index-')));
   try {
-    const synthetic = path.join(root, 'synthetic'), concurrency = path.join(root, 'concurrency');
-    fs.mkdirSync(synthetic);
-    fs.mkdirSync(concurrency);
+    const [synthetic, concurrency, workspaces, repairs] = ['synthetic', 'concurrency', 'workspaces', 'repairs']
+      .map((name) => path.join(root, name));
+    for (const dir of [synthetic, concurrency, workspaces, repairs]) fs.mkdirSync(dir);
+    await verifyWarmRepairs(repairs);
+    await verifyMaintenanceWorkspaces(workspaces);
     const reads = await verifyFileReads(synthetic, process.argv[2]);
     await verifyLocks(concurrency);
-    console.log(JSON.stringify({ passed: true, reads, maintenance: true, repair: true, contention: true, heartbeat: true, deadHolder: true }));
+    console.log(JSON.stringify({ passed: true, reads, maintenance: true, repair: true, warmRepair: true, numberedWorkspaces: true, contention: true, heartbeat: true, deadHolder: true }));
   } finally {
     for (const writer of children) writer.kill();
     fs.rmSync(root, { recursive: true, force: true });
