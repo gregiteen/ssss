@@ -1,13 +1,22 @@
 ---
-type: "Reference"
 title: "Skills"
-openwiki_generated: true
+description: "The SSSS npm package ships the versioned SSSS Protocol Reference skill."
+type: reference
+tags: [ssss, skills, protocol]
 ---
 
 # Skills
 
-- **Total Recall skill** (only nested agent skill): `.agent/skills/total-recall/SKILL.md`
-- **User skills**: `.agent/skills/<name>/SKILL.md` — project or global
-- **TR modules** (not skills): `.agent/skills/total-recall/modules/` — internal docs/scripts
+The npm package includes `skills/ssss/`. Its entry point,
+`skills/ssss/SKILL.md`, declares version `0.14.6` and routes to
+`skills/ssss/core/SKILL.md`. The portable core points to its bundled
+copies of the normative spec and core registry in
+`skills/ssss/core/references/`. See `package.json:50`,
+`skills/ssss/SKILL.md:1`, and `skills/ssss/core/SKILL.md:1`.
 
-TR will track skill installs across repos and support adaptive deploy (see TR_CORE_FOCUS).
+Where the Total Recall SSSS plugin is installed,
+`total-recall ssss status --scope project` inspects the project's engine,
+skill, and scaffold. The plugin also supports `--scope global` and
+`--scope auto`. See the owning `tr-plugin-ssss/cli.mjs:22`.
+
+See [Release artifacts](operations/release-artifacts.md) for versioning.

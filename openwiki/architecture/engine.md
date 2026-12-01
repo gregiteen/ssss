@@ -1,35 +1,67 @@
 ---
-type: architecture
 title: SSSS Engine Architecture
-description: The src/engine.mjs compatibility façade over the shared kernel
-tags: [architecture, engine]
+description: The compatibility engine binds the legacy operation API to the shared mutation kernel.
+type: architecture
+tags: [architecture, engine, kernel, preview]
 ---
 
-## Overview
+# SSSS Engine Architecture
 
-`src/engine.mjs` is a compatibility façade for the pre-0.9 `createEngine().processOperation()` API. It holds no mutation logic of its own: every operation is delegated to the shared kernel (`src/kernel.mjs`). New hosts should import `@gregiteen/ssss-cli/kernel` directly.
+The package root and `@gregiteen/ssss-cli/engine` expose the pre-0.9
+`createEngine().processOperation()` interface. The façade delegates mutations
+to `kernel.execute()`. Hosts can use `@gregiteen/ssss-cli/kernel` directly to
+supply their own adapters. See `package.json:5`, `package.json:16`, and
+`src/engine.mjs:106`.
 
-## What the façade adds
+## Kernel binding and preview
 
-- **Kernel binding.** `createEngine(options)` loads the registries (`options.registrySet`, or `loadRegistries(options.registryDir)`, optionally scoped by `registryNames`), builds a validator, and lazily creates one kernel per vault root, event-log directory and mode (`write` or `preview`). Each kernel is backed by `FileSystemVfs` and `JsonlEventStore`.
-- **Dry runs.** A `dry_run` envelope binds a preview kernel whose storage is opened with `createRoot: false`. A preview creates no vault or event directories (behavior since 0.14.5).
-- **Legacy principals.** Unless `options.verifyPrincipal` is supplied, `envelope.actor.role` is mapped to a principal. `system` and `admin` get `*:*`. Other roles read `roles/<role>/ROLE.md` and translate `permissions` through `legacyRoleCapabilities`, which expands `write:<type>`, `*:<type>`, `write:*` and `*:*` into the kernel's `<qualified_type>:<action>` capabilities. A missing role file or an unparseable one grants nothing (fail-closed).
-- **Legacy leases.** When `options.leaseStore` is a string path, `LegacyLeaseAdapter` reads `<workspace>/<sha256(target)>.lease.json` files. It reports whether a lease is required for a path and verifies `lease_id`. Expired leases are accepted.
-- **Response shape.** The `ssss:` prefix is stripped from `validation.type` so pre-0.9 callers still see unqualified types.
+`createEngine(options)` accepts a precomposed `registrySet` or loads
+`registryDir`, optionally scoped by `registryNames`. It uses
+`options.validator` when supplied, or builds one from the registry set.
+Kernels are cached by resolved vault root, explicit event-log directory
+(if supplied), and mode (`write` or `preview`). The default event directory is
+`<vault>/.events`. Each kernel uses `FileSystemVfs`, `JsonlEventStore`, and the
+kernel's default in-memory idempotency store. See `src/engine.mjs:106` and
+`src/kernel.mjs:87`.
+
+For `dry_run: true`, the façade opens a separate kernel with
+`createRoot: false` on both filesystem adapters. The preview creates no
+vault or event directory, commits no document or event, and leaves pending
+commit intents for a write or explicit recovery. The reference file journal
+checks for pending intents without acquiring locks. A pending intent causes
+`internal_error` with `Pending commit recovery must finish before preview.`
+See `src/engine.mjs:113`, `src/kernel.mjs:208`, `src/kernel.mjs:407`,
+and `src/intents.mjs:165`.
+
+## Identity and leases
+
+`options.verifyPrincipal(envelope, callOptions)` supplies the principal when
+configured. Otherwise an explicit `callOptions.principal` takes precedence
+over legacy `envelope.actor.role`. Legacy `system` and `admin` receive
+`*:*`. Other valid role names read permissions from `roles/<role>/ROLE.md`.
+Missing or unreadable role files yield no grants, and an absent role yields
+no principal. See `src/engine.mjs:33`, `src/engine.mjs:57`, and
+`src/engine.mjs:128`.
+
+A string passed as `options.leaseStore` selects the legacy adapter. It reads
+`<lease-root>/<workspace_id>/<sha256(target)>.lease.json`. An active lease
+requires a matching `lease_id`. An expired legacy lease does not require
+matching. For modern lease semantics, see [Host adapter contracts](../integrations/host-adapters.md#lease-store-contract).
+See `src/engine.mjs:82`.
 
 ## Exports
 
 | Export | Purpose |
 |---|---|
-| `createEngine(options)` | Returns `{ processOperation, recover, resolveContainedPath, _types, _registry }` |
-| `resolveContainedPath(vaultRoot, vfsPath)` | Rejects empty, absolute, backslash, NUL, `.` or `..` path segments, and any target outside the vault root |
-| `legacyRoleCapabilities(permissions, registrySet)` | Converts pre-0.9 role permissions to capabilities |
+| `createEngine(options)` | Returns `{ processOperation, recover, resolveContainedPath, _types, _registry }`. |
+| `resolveContainedPath(vaultRoot, vfsPath)` | Checks lexical containment and rejects empty paths and segments, absolute paths, backslashes, NUL, and `.` or `..` segments. Filesystem path checks are in the VFS adapter. |
+| `legacyRoleCapabilities(permissions, registrySet)` | Converts legacy permissions into qualified capability grants and adds alias forms. |
 
-`engine.recover(vaultRoot)` resolves commit intents that a crashed writer left behind.
+`engine.recover(vaultRoot, { eventLogDir })` explicitly resolves leftover
+commit intents. The response from `processOperation` strips a leading
+`ssss:` from `validation.type` for legacy callers. See `src/engine.mjs:15`
+and `src/engine.mjs:127`.
 
-## Relationships
-
-- The ordering and semantics of an operation live in the kernel. See [Operation contract](../concepts/operation-contract.md).
-- Registry loading and primitive resolution come from `src/registry.mjs`. See [Registry and portability](../concepts/registry-and-portability.md).
-- Host integration surfaces are described in [Host adapters](../integrations/host-adapters.md).
-- System-level view: [Architecture](../architecture.md).
+See [Operation Contract](../concepts/operation-contract.md) for validation,
+replay, and commit ordering, and [System architecture](../architecture.md)
+for an overview.

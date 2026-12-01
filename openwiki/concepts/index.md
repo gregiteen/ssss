@@ -1,5 +1,14 @@
-# Files
+---
+title: "SSSS concepts index"
+description: "Find the bundle, mutation, registry, and portability contracts."
+type: overview
+tags: [ssss, concepts, index]
+---
 
-- [Bundle format & provisioning contract](bundle-and-provisioning.md)
-- [Operation Contract & mutation kernel](operation-contract.md) - The spec §6 Operation Contract — the four envelope types, the kernel.execute stages from auth through event append, idempotency replay vs. conflict, the symbolic ERROR_CODES, and the capability authorization model.
-- [Registry, portability & schemas](registry-and-portability.md) - How a registry-driven type system resolves document primitives, enforces field/reference/portability constraints with no per-type code, and how portability classes drive export profiles that strip private data and reduce bound resources to requirements.
+# SSSS concepts index
+
+- [Bundle format and provisioning](bundle-and-provisioning.md)
+- [Operation Contract and mutation kernel](operation-contract.md)
+- [Registry, portability, and schemas](registry-and-portability.md)
+
+Sources: `docs/ssss-spec.md:1`, `registry/core.json:4`, `src/kernel.mjs:87`, `src/bundle.mjs:142`.

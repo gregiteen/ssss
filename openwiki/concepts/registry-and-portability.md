@@ -1,7 +1,7 @@
 ---
-type: Concept
+type: concept
 title: Registry, portability & schemas
-description: How a registry-driven type system resolves document primitives, enforces field/reference/portability constraints with no per-type code, and how portability classes drive export profiles that strip private data and reduce bound resources to requirements.
+description: The registry defines document primitives, their validation constraints, and the portability classes that control bundle export.
 tags: [registry, portability, json-schema, frontmatter, validation, extensions, exports]
 sources:
   - id: openwiki-source-4c08542e2dd81ff9f4aa53de
@@ -30,13 +30,13 @@ verified:
 
 # Registry, portability & schemas
 
-The engine has **no per-type code**. Every document primitive — its `required_fields`,
+The registry drives document validation. A primitive’s `required_fields`,
 `optional_fields`, `immutable_fields`, `required_when` conditions, `enums`, `patterns`,
-`references`, `append_only` flag, `portability` class, and `resource.binds` metadata — is
-declared as data in `registry/core.json` plus extension registries, and resolved at runtime by
-`src/registry.mjs`. This is the validation authority for spec §5/§9: a file validates exactly
-when its registry-declared constraints are satisfied, so core conformance reduces to "the
-registry says so" rather than a per-type handler per host.
+`references`, `append_only` flag, `portability` class, and `resource.binds` metadata
+are declared in `registry/core.json` or an extension registry and resolved at
+runtime. The shared validator also runs the primitive-authoring validator for
+`ssss:primitive` and can apply a host validation hook. See
+`src/registry.mjs:148` and `src/validator.mjs:31`.
 
 This page covers four things that all flow from that registry:
 
@@ -60,9 +60,9 @@ that every conformant host maps to (see `conformance/README.md`). It declares:
   Each carries `family`, `append_only`, `portability`, `required_fields`, and optionally
   `optional_fields`, `required_when`, `enums`, `patterns`, `immutable_fields`, `references`,
   `aliases`, `resource`, `deprecated`/`deprecation_notice`.
-- **`contract_primitives`** — the five Operation Contract envelopes (`operation`, `patch`,
-  `event`, `delete`, `lease`). These are protocol envelopes, not stored documents, and carry no
-  portability class.
+- **`contract_primitives`** — the four mutation envelopes (`operation`, `patch`,
+  `event`, `delete`) and the `lease` contract. These carry no portability
+  class. See `registry/core.json:251`.
 - **`portability`** — the three classes and the three export profiles (the keystone; see below).
 - **`bundle`**, **`provisioning`**, **`runtime`**, **`semantic`** — the vocabularies for the
   bundle format, provisioning steps, workflow runtime, and semantic layer.
@@ -78,8 +78,8 @@ core behavior**.
 ## Composition & type resolution
 
 `composeRegistries({ core, extensions })` in `src/registry.mjs` is the runtime composition
-path. Hosts never copy `core.json` into their own repos; the package core is always loaded and
-extensions are merged on top. Composition performs these checks:
+path. The CLI uses the package core by default, and a registry directory can
+supply a core or extend the package core. See `src/registry.mjs:415`. Composition performs these checks:
 
 - **Portability classes are non-empty.** The set of classes is read from
   `core.portability.classes`; every primitive's `portability` must be one of them.
@@ -125,8 +125,8 @@ products may legitimately declare the same shared primitive name (e.g. both a CR
 ticketing product needing `integration_connection`), loading every extension together can be a
 load-time collision. Two scoping mechanisms handle this:
 
-- **`extensions/defaults.json`** — a manifest naming the set of extensions safe to compose
-  together. When present and the caller does not pass `only`, exactly that set is loaded.
+- **`extensions/defaults.json`** — a manifest whose `default_extensions` array
+  names the extensions to compose together. When present and the caller does not pass `only`, exactly that set is loaded.
 - **`options.only`** — a caller that owns a specific vault's extensions passes an explicit set
   (e.g. `['example-app']`); only those are loaded, and any named extension not present on disk is a
   hard error.
@@ -151,8 +151,9 @@ the digest, so a vault can pin the exact registry state it was authored against.
 
 ## Portability — the keystone
 
-Every document primitive declares one of three **portability classes** (§5.5). This is what
-makes a vault sellable without leaking the operator's private data.
+Every document primitive declares one of three **portability classes** (§5.5).
+Export profiles use the effective class to decide which documents to keep or
+reduce. See `registry/core.json:269` and `src/bundle.mjs:188`.
 
 | Class | Meaning | Core examples |
 |-------|---------|---------------|
@@ -182,7 +183,7 @@ is never shipped; the core registry's `asset` definition encodes this directly v
 
 | Profile | Includes | Use |
 |---------|----------|-----|
-| `backup` | structural + tenant_private + resource_bound | Full operator backup/restore; `tenant_private` MUST be encrypted at rest. |
+| `backup` | structural + tenant_private + resource_bound | The registry requires encryption at rest for private data. Reference CLI output is JSON. |
 | `template` | structural + resource_bound | A reusable template; private data stripped. |
 | `sale` | structural + resource_bound | A tradeable business; private data stripped. |
 
@@ -226,7 +227,7 @@ flowchart TD
   B -->|"structural"| K["kept as-is in all profiles"]
   B -->|"tenant_private"| D{"profile?"}
   B -->|"resource_bound"| R{"profile?"}
-  D -->|"backup"| KB["kept (encrypted at rest)"]
+  D -->|"backup"| KB["kept in the backup"]
   D -->|"template or sale"| DROP["dropped entirely"]
   R -->|"backup"| KB
   R -->|"template or sale"| RED["reduceResourceBoundFile: resource.binds fields set to REQUIREMENT, add provisioning parameter and bind step"]
@@ -251,9 +252,10 @@ that no `tenant_private` or seller-bound `resource_bound` value ever lands.
 shared field-level validator used by the engine, bundle transport, and semantic projections.
 It checks, entirely from registry data:
 
-- **Required fields** — universal frontmatter required (`type`, `title`, `description`,
-  `timestamp`) plus the type's `required_fields`. "Required" means present: an empty array
-  (e.g. `deferred_steps: []`) is a valid value, not missing.
+- **Required fields** — universal front matter (`type`, `title`, `description`,
+  `timestamp`) plus the type’s `required_fields`. Undefined, null, and empty
+  strings count as missing. An empty array counts as present. See
+  `registry/core.json:260` and `src/registry.mjs:483`.
 - **`required_when`** — conditional requirements keyed by `field==value`; when the named field
   equals the expected value (numeric or string), the listed fields become required. The core
   `memory` primitive uses `schema_version==2` to require the full semantic-triple fields.
@@ -277,11 +279,13 @@ serve the Operation Contract, bundles, and projections). For each reference fiel
 
 ### The validator façade
 
-`src/validator.mjs` is the shared validation surface every host uses:
+`src/validator.mjs` exports the shared validation surface:
 
 - **`validateData(data, options)`** — resolves the declared `type` against the registry, runs
   `validateDataConstraints`, and (for `type: primitive`) also runs the primitive-authoring
-  validator. It accepts a caller-provided `resolveReference` and `validateExtension` hook.
+  validator. It checks registry-declared references when given
+  `resolveReference` and accepts a `validateExtension` hook. See
+  `src/validator.mjs:31`.
 - **`validateDocument(content, options)`** — parses a full Markdown document with the
   frontmatter parser and delegates to `validateData`.
 - **`createValidator(options)`** — binds a registry set once and returns `{ registry,
@@ -397,4 +401,6 @@ Note the two validation layers are complementary, not redundant: the JSON Schema
 checks the *shape* of a registry or bundle document (property names, enums, required keys);
 the registry runtime validator (`validateDataConstraints` / `validateReferenceConstraints`)
 checks the *contents* of individual vault files against the types the registry declares. A
-registry must pass the first to be loadable, and its primitives then drive the second.
+registry can be checked with `ssss schema validate`. The composition path
+applies its own runtime checks in `composeRegistries`. See
+`src/registry.mjs:148` and `scripts/cmd-schema.mjs:1`.

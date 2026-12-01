@@ -1,7 +1,7 @@
 ---
-type: root-index
+type: overview
 title: "OpenWiki — SSSS"
-description: "Root index for the SSSS reference-implementation OpenWiki: distinguishes the SSSS spec/registry/kernel/bundle/runtime/semantic layer from the Total Recall brain/IDE operational layer and routes into the concept, workflow, operations, and integrations pages."
+description: "An index of the SSSS reference implementation and the Total Recall tooling that can accompany an SSSS project."
 tags: [ssss, openwiki, index, reference-implementation, total-recall]
 verified:
   - by: openwiki/0.7.3
@@ -28,15 +28,10 @@ distinct layers that coexist in the repo.
 | Layer | What it is | Owned by |
 |-------|------------|----------|
 | **SSSS reference implementation** | The normative spec, registry, JSON Schemas, the shared mutation kernel, the Operation Contract engine, the workflow runtime, the multilingual semantic index, and the `.ucw` bundle/provisioning tooling. | This codebase. |
-| **Total Recall brain / IDE** | The operational surface that runs the repo as a Total Recall brain: IDE instruction injection (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules`, `GEMINI.md`), durable memory, skills, and credentials. | The Total Recall CLI + plugins. |
+| **Total Recall brain / IDE** | The operational surface that runs the repo as a Total Recall brain: IDE connectors, durable memory, skills, and credentials. | The Total Recall CLI + plugins. |
 
 The SSSS layer is the subject of this OpenWiki. The brain/IDE layer is documented
 under [IDE connectors](ide.md), [Working memory](memory.md), [Skills](skills.md), and [Secrets](secrets.md).
-
-> **Secrets rule.** Never put API keys, tokens, or credential values in OpenWiki
-> pages or compiled IDE instruction files. Credentials go through the Total
-> Recall auth plugin (`total-recall auth secret …`) following `TR_SECRETS_BRAIN`.
-> See [Secrets](secrets.md).
 
 ## What SSSS defines
 
@@ -60,8 +55,9 @@ defines, at a high level:
   package a vault, then `export → provision → import → upgrade` it into a fresh
   environment, deterministically and idempotently.
 
-The package is **dependency-free**: a host needs neither Zod nor a YAML library to
-be conformant. The reference engine *is* the validator.
+The reference package is **0.14.6** and declares zero runtime dependencies.
+It provides a registry-driven validator and the shared mutation kernel.
+See `package.json:2`, `src/validator.mjs:1`, and `src/kernel.mjs:87`.
 
 ## How the layers fit together
 
@@ -89,9 +85,9 @@ flowchart TD
   brain --> cli
 ```
 
-The registry resolves types and portability; the engine is a thin façade over
-the kernel, which owns all mutation semantics. See
-[SSSS system architecture](architecture.md).
+The registry resolves types and portability. The [engine compatibility façade](architecture/engine.md)
+binds the shared mutation kernel to the filesystem. See
+[SSSS system architecture](architecture.md) and `src/engine.mjs:106`.
 
 ## Where to start
 
@@ -119,10 +115,15 @@ the kernel, which owns all mutation semantics. See
 ### Architecture & Integrations
 
 - [Architecture Overview](architecture.md) — high-level system architecture, layers, and pipeline.
-- [Execution Engine](architecture/engine.md) — reference engine implementation, lifecycle stages, and execution flow.
+- [SSSS Engine Architecture](architecture/engine.md) — the compatibility API, filesystem binding, and preview mode.
 - [Host adapter contracts](integrations/host-adapters.md) — the host-injectable VFS, event store, lease, idempotency, intent, and projection adapters.
 
-### Total Recall & Operational Layer
+### Operations
+
+- [Conformance and testing](operations/conformance-and-testing.md)
+- [Release artifacts](operations/release-artifacts.md)
+
+### Total Recall
 
 - [IDE connectors](ide.md) — editor integration and tooling hooks.
 - [Working memory](memory.md) — SSSS memory vault primitives and lifecycle.
@@ -134,10 +135,11 @@ the kernel, which owns all mutation semantics. See
 ```bash
 ssss new <dir> --install            # scaffold a starter vault + conformance test
 ssss conformance --engine           # replay fixtures + round-trip the reference bundle
-npm test                            # conformance --engine + event/frontmatter/durability suites
+npm test                            # reference conformance and repository checks
 ssss serve                          # reference HTTP server for operations
 ssss bridge                         # stdin/stdout JSON transport for non-JS hosts
 ```
 
-See the [commands table](quickstart.md) for the full `ssss` command surface and
-the authoritative repository layout in the project root `README.md`.
+See the [Quickstart](quickstart.md) for common commands or run `ssss --help`
+for the complete list. Browse all pages from the [OpenWiki index](index.md).
+See `scripts/ssss.mjs:24` and `package.json:65`.

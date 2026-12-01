@@ -1,65 +1,59 @@
 ---
-type: technical_overview
-title: Quickstart
-description: Introduction to using SSSS as a database-free, Markdown-first schema and mutation contract for AI-agent state.
-tags: [ssss, quickstart]
-sources:
-  - id: openwiki-source-23775c3de52f3ab95a13cb8b
-    resource: repo://README.md
-generated: { by: "openwiki/0.7.3", at: "2026-11-03T07:15:54.702Z" }
-verified:
-  - by: openwiki/0.7.3
-    at: 2026-11-07T21:30:52.865Z
+title: "Quickstart"
+description: "Install the SSSS CLI, scaffold a vault, and find the command for each part of the workflow."
+type: guide
+tags: [ssss, quickstart, cli]
 ---
 
 # Quickstart
 
-SSSS (Structured Semantic Syntax System) is a vendor-neutral standard for portable AI memory and state. This guide will help you get started with its core concepts and functionality.
+SSSS defines typed Markdown documents with YAML front matter, an Operation
+Contract for vault mutations, and a portable `.ucw` bundle format. The
+reference package at this revision is `@gregiteen/ssss-cli` **0.14.6** and
+requires Node.js 18 or newer. `ssss version` reads the package's `VERSION`
+file. See `VERSION:1`, `package.json:43`, and `scripts/ssss.mjs:19`.
 
-## Core Features
+## Install and scaffold
 
-SSSS provides:
-
-- **Document primitives**: Typed Markdown files with YAML frontmatter
-- **Operation Contract**: Four envelope types for mutating a vault
-- **Workflow Runtime Contract**: Idempotent event/task/run envelopes
-- **Multilingual semantic runtime**: Deterministic lexical evidence and runtime rendering
-- **Portability classification**: Primitive categorization for safe vault sharing
-- **Bundle format and provisioning**: Package and deploy vaults across environments
-
-Current release: `@gregiteen/ssss-cli` 0.14.6 (CLI entrypoint `scripts/ssss.mjs`). Run `ssss --help` for the full command list.
-
-## Getting Started
-
-### Installation
 ```bash
-npm install -g @gregiteen/ssss-cli
-```
-
-### Creating a New Project
-```bash
+npm install -g @gregiteen/ssss-cli@0.14.6
+ssss version
 ssss new my-app --install
 ```
-This scaffolds a starter vault and runs conformance tests.
 
-### Key Commands
+`ssss new` creates a starter `vault/`, a project `package.json`, and
+`node --test` conformance tests. The scaffold pins its SSSS dependency to
+the Git tag for the running CLI version (`v0.14.6` here). Use
+`--ref <git-ref>` to override it or `--extension <name>` to add an extension
+registry. `--install` runs `npm install` followed by `npm test`. With
+`--with-total-recall`, the scaffold also adds the Total Recall dependency
+and `--install` initializes the project brain before running the tests.
+See `scripts/cmd-new.mjs:27`, `scripts/cmd-new.mjs:62`, and
+`scripts/cmd-new.mjs:159`.
+
+## Command guide
 
 | Command | Purpose |
-|---------|---------|
-| `ssss primitive <verb>` | Manage primitive definitions |
-| `ssss export <vault>` | Create a portable bundle |
-| `ssss import <bundle>` | Deploy a bundle into a vault |
-| `ssss semantic <vault>` | Build semantic index |
-| `ssss provision <bundle>` / `ssss upgrade <bundle>` | Plan an install, or move an installed bundle to a new version |
-| `ssss serve` / `ssss bridge` | Run operations over HTTP or stdin/stdout JSON |
-| `ssss conformance --engine` | Run the canonical conformance suite |
+|---|---|
+| `ssss primitive <verb>` | Create, validate, inspect or migrate documents, or emit types. |
+| `ssss registry <verb>` / `ssss schema <verb>` | Compose and verify registries, or work with JSON Schemas. |
+| `ssss export <vault> --profile sale --out bundle.ucw.json` | Export a sale bundle. The default profile is `backup`. |
+| `ssss validate <bundle>` / `ssss inspect <bundle>` | Validate a bundle or inspect its manifest. |
+| `ssss provision <bundle>` | Resolve parameters and generate an installation plan. |
+| `ssss import <bundle> --vault <dir>` | Apply a bundle to a target vault. |
+| `ssss upgrade <bundle> --vault <dir>` | Plan and apply an upgrade to an existing vault. |
+| `ssss semantic <vault>` | Build or query a deterministic semantic projection. |
+| `ssss serve` / `ssss bridge` | Submit operations over HTTP or stdin/stdout JSON. |
+| `ssss conformance --engine` | Run conformance against the reference implementation. |
 
-For more details, see the [Architecture Overview](architecture.md).
+Run `ssss --help` for the command list and `ssss help` for local help topics.
+See `scripts/ssss.mjs:24`, `scripts/cmd-export.mjs:33`, and
+`scripts/cmd-import.mjs:31`.
 
-## Next Steps
+## Next steps
 
-- Explore the vault structure
-- Review the specification
-- Run conformance tests
-
-Start building your SSSS-powered AI applications today!
+- [OpenWiki index](index.md)
+- [System architecture](architecture.md)
+- [Bundle format and provisioning](concepts/bundle-and-provisioning.md)
+- [Conformance and testing](operations/conformance-and-testing.md)
+- [Release artifacts](operations/release-artifacts.md)

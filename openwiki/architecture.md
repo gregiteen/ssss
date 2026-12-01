@@ -1,7 +1,7 @@
 ---
-type: system-architecture
+type: architecture
 title: SSSS system architecture
-description: Layered architecture of the dependency-free SSSS reference implementation, from spec and registry through the mutation kernel and adapters to the runtime, semantic, and bundle layers, plus the vault→bundle→tenant lifecycle and the commit pipeline.
+description: "The SSSS reference implementation connects Markdown vaults to the mutation kernel, runtime, transport, and bundle layers."
 tags: [ssss, architecture, kernel, operation-contract, bundle, lifecycle, adapters]
 sources:
   - id: openwiki-source-ee6f2c093e3f1e590cc627eb
@@ -59,15 +59,14 @@ page.
 | **SSSS reference implementation** | The normative spec, registry, JSON Schemas, the shared mutation kernel, the Operation Contract engine, the workflow runtime, the multilingual semantic index, and the `.ucw` bundle/provisioning tooling. | This codebase. |
 | **Total Recall brain / IDE** | The operational surface that runs the repo as a Total Recall brain: IDE instruction injection, durable memory, skills, and credentials. | The Total Recall CLI + plugins. |
 
-The SSSS layer is dependency-free (`package.json` declares `"dependencies": {}`);
-a host needs neither Zod nor a YAML library to be conformant, because the
-reference engine *is* the validator.
+The SSSS layer declares zero runtime dependencies and includes the front matter parser, registry-driven validator, and kernel.
+See `package.json:94` and `src/validator.mjs:68`.
 
 ## Layered architecture
 
-SSSS is built as a stack where each layer either owns a normative truth or
-delegates mechanics to an injectable adapter. Nothing above the kernel performs
-mutation; nothing below it defines semantics.
+The registry defines document contracts, the kernel coordinates mutations, and
+host adapters implement storage and policy. The layers below describe the
+Operation Contract path.
 
 ```mermaid
 flowchart TD
@@ -106,21 +105,19 @@ vault through it.*
 The normative ground truth is `docs/ssss-spec.md` (spec v0.9). It defines the
 document primitives, the Operation Contract (§6), the workflow runtime (§11.8),
 the semantic runtime (§11.9), portability classification (§5.5), and the bundle
-(§16) and provisioning (§17) contracts. The canonical `registry/core.json` plus
-`registry/extensions/*.json` realize §5: every primitive type — its
-`required_fields`, `append_only` flag, `immutable_fields`, `references`, and
-`portability` class — is declared there, not in hand-written code. Draft 2020-12
-JSON Schemas in `schemas/` (`core-registry.schema.json`, `bundle.schema.json`)
-give an external validator shape, checked by `src/schema-validator.mjs`.
+(§16) and provisioning (§17) contracts. The canonical `registry/core.json` and any configured extension registries
+declare each document primitive’s fields, append-only and portability flags,
+and references. Draft 2020-12 schemas describe registry and bundle objects. See
+`registry/core.json:4`, `src/registry.mjs:148`, and `src/schema-validator.mjs:1`.
 
 ### Frontmatter and validator
 
 `src/frontmatter.mjs` parses the YAML frontmatter of a Markdown document into
 `{ data, body }`. `src/validator.mjs` is a registry-driven validator: it resolves
-the declared `type` against the registry, enforces required/optional/immutable
-fields, pattern and enum constraints, and `references` integrity (§9). Because a
-type's rules come from the registry, the validator has no per-type code — the
-same path validates a `workflow`, an `assistant`, or a host's custom extension.
+the declared `type` against the registry and checks required fields, patterns,
+enums, and references when given a resolver. Primitive-definition documents also
+run the authoring validator. The kernel enforces field immutability on patches.
+See `src/validator.mjs:31`, `src/registry.mjs:493`, and `src/kernel.mjs:326`.
 
 ### The kernel owns all mutation semantics
 
@@ -134,15 +131,11 @@ mechanics only. It defines the symbolic `ERROR_CODES` (`invalid_request`,
 `idempotency_conflict`, `validation_failed`, `internal_error`) that every failed
 response carries and that transports map to status without parsing messages.
 
-> **Engine is a thin façade.** `src/engine.mjs` is explicitly a *compatibility
-> façade* for the pre-0.9 `createEngine().processOperation()` API. It contains
-> no second mutation implementation: `createEngine()` builds a `createKernel()`
-> per `(vaultRoot, eventLogDir)` pair and forwards every envelope to
-> `kernel.execute()`. Its only added behavior is legacy principal translation
-> (reading `roles/<role>/ROLE.md` permissions into 0.9 capabilities) and a
-> response shaping step that strips the `ssss:` qualifier from the validation
-> type for backward compatibility. New hosts should import
-> `@gregiteen/ssss-cli/kernel` directly.
+> The [engine façade](architecture/engine.md) preserves the pre-0.9
+> `createEngine().processOperation()` API. It binds filesystem adapters,
+> translates legacy principals and leases, and reshapes validation types for
+> legacy callers. It caches kernels by vault root, event-log directory, and
+> write or preview mode. See `src/engine.mjs:106`.
 
 ### Adapters
 
@@ -153,7 +146,9 @@ reference implementation in `src/`:
   compare-and-swap `writeAtomic`/`remove` with path safety, reserved lock/intent
   directories (`.ssss-locks`, `.ssss-intents`), and durable `fsync` writes.
 - **Event store** (`src/events.mjs`) — `MemoryEventStore` and `JsonlEventStore`
-  for the append-only, idempotency-key-indexed event log.
+  for the append-only, idempotency-key-indexed event log. The filesystem VFS
+  and event store support `createRoot: false` for opening missing roots in
+  preview mode. See `src/vfs.mjs:90` and `src/events.mjs:171`.
 - **Idempotency store** (`src/idempotency.mjs`) — a cache of full responses in
   front of the event log; `FileIdempotencyStore` retains entries 24h by default.
 - **Lease store** (`src/leases.mjs`) — optimistic concurrency leases (§7).
@@ -176,10 +171,10 @@ without themselves mutating symbolic state:
   Operation Contract envelopes (events, tasks, runs). The vault remains the
   source of truth; scheduler queues and dashboards are projections.
 - **Semantic index** (`src/semantic.mjs`, §11.9) — builds a deterministic,
-  privacy-safe lexical index over the vault, extracts link/mention edges,
-  normalizes language tags, and supports multilingual embedding and runtime
-  rendering. Translations are never stored; canonical documents remain authored
-  once.
+  lexical index over structural documents by default, extracts graph edges,
+  and supports host-provided embedding and rendering. The renderer returns a
+  presentation object while preserving the canonical record. See
+  `src/semantic.mjs:77`, `src/semantic.mjs:133`, and `src/semantic.mjs:202`.
 - **Bundle / provisioning** (`src/bundle.mjs`, §16–§17) — the three provisioning
   verbs: `exportBundle` (vault + profile → bundle, pure), `provisionBundle`
   (bundle + params → replayable plan), and `importBundle` (plan + engine →
@@ -188,18 +183,24 @@ without themselves mutating symbolic state:
 
 ### CLI and transports
 
-The `ssss` CLI (`scripts/ssss.mjs`) is the user-facing surface; `src/http.mjs`
-provides reference HTTP and bridge transports. Transports are façades over
-`kernel.execute`: `createCommandHandler` authenticates a request, parses the
-envelope, and forwards it, mapping the symbolic error codes to HTTP status
-(`createCommandHandler`, `statusForResponse`). A transport is never a writer.
+The CLI dispatches `ssss serve` and `ssss bridge` to separate modules.
+`ssss serve` accepts `POST /v1/operations` or `POST /` and defaults to
+`127.0.0.1:8443`. It optionally checks a bearer token. `ssss bridge` accepts
+a JSON request or request array from stdin, or reads one JSON request per line
+with `--stream`. Both CLI paths call the compatibility engine. The separate
+`src/http.mjs` helper `createCommandHandler` calls an injected authenticator
+and passes the principal directly to `kernel.execute`. See
+`scripts/ssss.mjs:63`, `scripts/cmd-serve.mjs:19`,
+`scripts/cmd-bridge.mjs:12`, and `src/http.mjs:22`.
 
 ## Data flow: vault → Operation Contract → event log
 
 A mutation enters as one of four envelope types — `operation`, `patch`, `event`,
 or `delete` — and flows through the §6.3 pipeline inside `kernel.execute`. The
-canonical event append (stage 10) is the **commit point**: before it, any failure
-leaves no trace; after it, nothing may undo the mutation.
+canonical event append (stage 10) is the **commit point**. If append fails after
+a document write, the kernel attempts to restore the prior bytes. A failed
+rollback leaves a commit intent for recovery. After append succeeds,
+post-commit failures become warnings. See `src/kernel.mjs:420`.
 
 ```mermaid
 sequenceDiagram
@@ -230,10 +231,11 @@ warnings, never rolled back.*
 
 Key invariants of the flow:
 
-- **Authenticate before storage.** Stage 1 verifies a principal with an `id` and
-  `kind` before anything is read, so an anonymous caller learns nothing about the
-  vault. The principal's `id` is part of the idempotency request hash, so a key
-  replayed by a different principal is a conflict, never a disclosure.
+- **Authenticate before storage.** At entry the kernel requires a principal with a nonempty string `id` and
+  `kind` before checking storage. The default authorizer validates the full
+  principal later. The principal ID is part of the idempotency request hash,
+  so reuse of a key by a different principal conflicts with the prior request.
+  See `src/kernel.mjs:38`, `src/kernel.mjs:200`, and `src/authorization.mjs:6`.
 - **Idempotency.** Stage 2 looks up `(workspace_id, idempotency_key)`. A matching
   request hash replays the stored response; a different hash fails with
   `idempotency_conflict`. The event log is the durable record — every committed
@@ -242,20 +244,23 @@ Key invariants of the flow:
 - **Type immutability and append-only.** Stage 4 enforces that an `operation`
   may not change an existing document's type and that an append-only primitive
   (`conversation`, `run`, `thread`) cannot be replaced or deleted — only
-  appended to via a `patch` carrying `__body__`.
+  changed through a `patch`. If the patch carries `__body__`, it appends to
+  the existing body. See `src/kernel.mjs:295`.
 - **Commit intents and crash recovery.** For every non-`event` envelope the
   kernel durably records a commit intent (prior content, intended digest, and
   the `event_id` the commit will append) before the stage-9 VFS write, and holds
   the path's commit lock until stage 10 ends. If the writer dies between stages 9
-  and 10, `recover()` (run once per kernel before its first operation, and before
-  the next commit on that path) resolves the intent: `committed` if the log holds
-  the event, `rolled_back` if the vault still has the prior digest, `discarded`
-  if stage 9 never landed, or `conflict` if the document changed outside the
-  kernel. A live writer's intent is never touched.
+  and 10, startup recovery or the next commit on that path resolves the intent. An event in the log
+  yields `committed`. A file matching the intended post-write digest is restored
+  to its prior state (`rolled_back`), while one already matching the prior digest
+  yields `discarded`. An unmatched state yields `conflict`. A filesystem preview
+  refuses pending intents and leaves recovery to a write or explicit `recover()`.
+  See `src/kernel.mjs:127` and `src/kernel.mjs:208`.
 - **Concurrency.** Two envelopes racing on one path are serialized by the
-  stage-9 compare-and-swap; the loser either finds a same-key winner and returns
-  it as a replay, or fails with `version_conflict`. Two `event` envelopes with the
-  same key are serialized by the event store's uniqueness on `event_id`
+  stage-9 compare-and-swap when their preconditions diverge. A losing request
+  checks for a same-key winner and can replay or report an idempotency conflict.
+  If no winner is recorded, a failed VFS precondition yields `version_conflict`.
+  Two `event` envelopes with the same key are serialized by the event store's uniqueness on `event_id`
   (`idempotentEventId` derives a UUIDv5 from the workspace and key).
 - **Post-commit compensation.** Stages 11 (resource finalize), 12 (projections),
   and 13 (idempotency record) fail *forward*: their failures become warnings on
@@ -284,18 +289,18 @@ flowchart LR
   bundle --> upgrade --> tenant
 ```
 
-*Figure: the vault→bundle→tenant lifecycle. `export` drops tenant-private data
-per the portability profile; `provision` resolves parameters and link integrity
+*Figure: the vault→bundle→tenant lifecycle. A `sale` or `template` export
+drops tenant-private documents; `provision` resolves parameters and link integrity
 into a replayable plan; `import` replays the plan through the kernel and commits
 nothing on a second run.*
 
 1. **Export** (`exportBundle`, §16) — package a vault into a `.ucw` bundle. This
    is pure and deterministic: a content hash is taken over a path-sorted
    canonical file serialization, and portability filtering reads the registry's
-   §5.5 classes. A `backup` profile keeps everything; a `sale` or `template`
-   profile keeps only `structural` and `resource_bound` files, dropping
-   `tenant_private` data, and reduces `resource_bound` fields to `REQUIREMENT`
-   placeholders so a vault can be sold or shared without leaking private data.
+   §5.5 classes. A `backup` includes all portability classes for eligible
+   Markdown documents. A `sale` or `template` drops `tenant_private` documents
+   and replaces fields listed in `resource.binds` with `REQUIREMENT`. See
+   `src/bundle.mjs:104` and `src/bundle.mjs:142`.
 2. **Validate / inspect** — `ssss validate` checks a bundle against the schema
    and portability rules; `ssss inspect` prints the manifest, inventory,
    parameters, and steps.
@@ -308,16 +313,17 @@ nothing on a second run.*
    workspace, the target path, and the file's content digest, so re-running
    import commits nothing — identical content is an `unchanged` no-op, and a
    different request under the same key is a conflict.
-5. **Upgrade** (§17.4) — upgrade an installed vault to a new bundle version via
-   structural patches. `tenant_private` documents are immutable during upgrades;
-   the kernel rejects an `intent: 'upgrade'` envelope that would modify one.
+5. **Upgrade** (§17.4) — plan creates and patches, then apply them through the
+   same import path. The planner skips or rejects `tenant_private` targets,
+   and the kernel blocks writes to tenant-private documents for
+   `intent: 'upgrade'`. See `src/bundle.mjs:827` and `src/kernel.mjs:359`.
 
 See [Bundle and provisioning](concepts/bundle-and-provisioning.md) for the concept and workflow detail.
 
 ## Extension and conformance
 
-A host extends SSSS by composing an extension registry (`ssss registry compose`)
-and injecting adapters that satisfy the §6.7 contracts; it never forks the
-kernel. Conformance is fixed by the fixtures in `conformance/` (`ssss
-conformance`), which every host must pass, and the `ssss adapter conformance`
-suite for the VFS, lease, and idempotency contracts. See [Registry and portability](concepts/registry-and-portability.md) and [Host adapters](integrations/host-adapters.md).
+Hosts can compose extension registries with `ssss registry compose` and inject
+adapters for the §6.7 contracts. See [Registry and portability](concepts/registry-and-portability.md),
+[Host adapters](integrations/host-adapters.md), and
+[Conformance and testing](operations/conformance-and-testing.md).
+See `scripts/cmd-registry.mjs:1` and `src/kernel.mjs:87`.

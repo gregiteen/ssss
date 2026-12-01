@@ -1,7 +1,7 @@
 ---
-type: host-adapter-contract
+type: reference
 title: Host adapter contracts
-description: The host-injectable adapter contracts behind the SSSS kernel—VFS, event store, lease store, idempotency store, intent journal, projection coordinator, guard, and UI registry—and their file-based reference implementations with cross-process file-lock concurrency.
+description: "Host adapters provide storage, policy, concurrency, and projections for the shared SSSS kernel."
 tags: [host-adapters, vfs, event-store, lease-store, idempotency, intent-journal, projections, file-locks, concurrency, durability]
 generated: { by: "openwiki/0.7.3", at: "2026-11-05T03:00:17.523Z" }
 ---

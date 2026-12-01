@@ -1,7 +1,7 @@
 ---
 type: concept
 title: Operation Contract & mutation kernel
-description: The spec §6 Operation Contract — the four envelope types, the kernel.execute stages from auth through event append, idempotency replay vs. conflict, the symbolic ERROR_CODES, and the capability authorization model.
+description: The Operation Contract defines envelope validation, authorization, idempotency, and commit ordering in the shared SSSS kernel.
 tags: [ssss, operation-contract, kernel, mutation, idempotency, authorization, events, lease, error-codes]
 sources:
   - id: openwiki-source-df38a27105bc472c2a78ab83
@@ -34,15 +34,14 @@ verified:
 
 # Operation Contract & mutation kernel
 
-The Operation Contract (spec §6) is the only path by which a Markdown vault is
-mutated. A caller submits one of four envelope types — `operation`, `patch`,
+The Operation Contract (spec §6) defines the shared kernel’s mutation path
+for a Markdown vault. A caller submits one of four envelope types — `operation`, `patch`,
 `event`, or `delete` — and the shared mutation kernel in
 `src/kernel.mjs` owns the ordering and semantics that turn
 that envelope into either a committed canonical event or a symbolic failure code.
 Adapters (VFS, event store, idempotency store, lease store, authorizer,
 projection coordinator, resource coordinator) implement mechanics only; the
-kernel owns the pipeline. Nothing above the kernel performs mutation; nothing
-below it defines semantics. See [SSSS system architecture](../architecture.md)
+kernel owns the pipeline. See `src/kernel.mjs:87` and `registry/core.json:251`. See [SSSS system architecture](../architecture.md)
 for where the kernel sits in the stack.
 
 ## The four envelope types
@@ -62,16 +61,17 @@ synthetic `index` definition (qualified `ssss:index`, no registry entry) and
 writes the content verbatim without frontmatter validation, so a vault's index
 page has no document-primitive `type`.
 
-Every envelope carries `workspace_id`, `idempotency_key`, and `path` as required
-string fields; `operation` requires a string `content`, `patch` requires a
-`patches` object, and `event` requires its `content` (if present) to be valid
-JSON. A missing or malformed field is rejected at the top of `execute` with
-`invalid_request` and field-level repair hints before any storage is touched.
+The kernel checks for nonempty string `workspace_id`, `idempotency_key`, and
+`path` at entry. It requires a string `content` on `operation` and an object
+`patches` on `patch`. It parses string `event` content as JSON during
+validation. See `src/kernel.mjs:176` and `src/kernel.mjs:352`.
 
 ## The `kernel.execute` pipeline
 
 `createKernel(options)` returns `{ execute, recover, registry, validator }`.
-The stages of `execute(envelope, context)` are, in order:
+The diagram shows the write path through `execute(envelope, context)` and the
+preview exit. Filesystem previews check for pending intents in place of automatic
+recovery. See `src/kernel.mjs:176`.
 
 ```mermaid
 sequenceDiagram
@@ -112,18 +112,19 @@ warnings, never rolled back.*
 
 ### Stage 1 — Authenticate before storage
 
-The very first storage-bound check verifies a principal with a string `id` and
-`kind` (one of `human`, `agent`, `service`, `system`) and an `authentication`
-provenance. A missing or malformed principal returns `unauthorized`, never
-`forbidden`, because an absent identity is an authentication failure, not a
-permission decision. Authentication runs before the vault is read, so an
-anonymous caller learns nothing about its contents. The principal's `id` is part
-of the idempotency request hash, so a key replayed by a different principal is a
-conflict rather than a disclosure.
+Before storage access, the kernel requires a context principal with nonempty
+string `id` and `kind`. The host supplies that identity, and the default
+authorizer later checks its shape, workspace scope, and grants. The request
+hash includes the principal ID, so a key reused by a different principal
+conflicts with the prior request. See `src/kernel.mjs:38`,
+`src/kernel.mjs:200`, and `src/authorization.mjs:6`.
 
-`recoverOnce()` runs once per kernel before its first operation, so a
-commit intent a crashed writer left behind is rolled back even on paths nobody
-writes again.
+The first write attempt per kernel runs `recoverOnce()`. A preview uses
+`intentJournal.hasPending()` when the adapter implements it. The reference
+filesystem journal checks without taking locks and the kernel returns
+`internal_error` if an intent needs recovery. With a journal lacking
+`hasPending()`, the kernel uses the ordinary recovery path. See
+`src/kernel.mjs:150`, `src/kernel.mjs:208`, and `src/intents.mjs:165`.
 
 ### Stage 2 — Idempotency replay vs. conflict
 
@@ -142,8 +143,9 @@ principal's `verified_principal_id`. It then looks up
   `findByIdempotencyKey`. The event log is the durable record — every committed
   event carries its `idempotency_key` and `request_hash` — so a cache miss after
   retention, a lost record, or a new process still finds the commit and replays
-  it (with a backfill of the cache). The idempotency store is *only* a cache; the
-  log is the source of truth.
+  it. A non-preview replay from the event log attempts to refill the cache.
+  Reconstructing a response from the event omits post-commit warnings. See
+  `src/kernel.mjs:68` and `src/kernel.mjs:219`.
 
 This is the key distinction: **replay** (same key, same request hash → return
 the prior result) vs. **conflict** (same key, different request hash → refuse).
@@ -169,14 +171,18 @@ declared `type` through `src/registry.mjs`). The kernel enforces:
   may not change any field the registry marks `immutable_fields`.
 - **Append-only protection.** A primitive whose registry `append_only` is true
   (`conversation`, `run`, `thread`) cannot be replaced by an `operation` or
-  removed by a `delete`; it can only be extended by a `patch` carrying
-  `__body__`, which appends to the existing body. A replace attempt returns
+  removed by a `delete`. A patch can update permitted front matter, and a
+  patch carrying `__body__` appends to the current body. A replace attempt returns
   `validation_failed`; a delete returns `validation_failed`.
 - **Unchanged no-op.** Replaying an `operation` whose content is byte-identical
   to the current file is an `unchanged` no-op, not a replace — checked *before*
   the append-only guard so re-importing an already-present bundle reports
   `unchanged` instead of failing. This requires authorization (the caller must
-  be permitted to `replace`) but returns the existing `committed_at`.
+  be permitted to `replace`). The response has `unchanged: true`, `dry_run: false`,
+  and `committed_at` from the VFS version if available, otherwise `null`. This
+  early-return path attempts to cache the result, including for previews. The
+  reference façade uses a separate in-memory cache for preview mode. See
+  `src/kernel.mjs:299` and `src/engine.mjs:113`.
 - **Upgrade guard.** When `intent === 'upgrade'`, a `tenant_private` document is
   immutable — the kernel returns `forbidden` before commit.
 
@@ -214,12 +220,12 @@ The authorization model is the 0.9 **capability model**:
 5. **Aliases.** When a primitive declares `aliases`, the authorizer also accepts
    a capability granted under an alias's qualified or bare form.
 6. **System bypass.** A principal with `kind === 'system'` bypasses capability
-   checks entirely unless `systemBypass === false` was passed at authorizer
-   construction.
+   and context gates unless `systemBypass: false` is set.
 7. **Context gates.** `context.requiresHumanConfirmation` requires a `human`
    principal with `humanConfirmation === true`; `context.requiredAssurance`
    requires an authentication assurance level at least as strong as the named
-   level (`unverified < verified < elevated < hardware`).
+   level (`unverified < verified < elevated < hardware`). These flags are
+   read from `context`. See `src/authorization.mjs:60`.
 
 A denial returns `{ allowed: false, reason }`; the kernel maps it to
 `unauthorized` when the principal failed validation and `forbidden` otherwise.
@@ -235,9 +241,11 @@ lease store returns `internal_error`.
 ### Stages 7–8 — Resource prepare and dry run
 
 If a `resourceCoordinator` with `prepare` is configured, it runs before commit;
-its state is passed to `finalize`/`reconcile` later. A `dry_run` envelope
-returns a success response with `committed_at: null` and `dry_run: true` after
-validation and authorization, without writing anything.
+its state is passed to `finalize` or `reconcile` later. A request that reaches
+the `dry_run` exit after preparation calls `reconcile` with phase `dry_run`.
+It returns `committed_at: null` and `dry_run: true` without changing document
+bytes or appending an event. A settled key or byte-identical operation can
+return earlier. See `src/kernel.mjs:392`.
 
 ### Stage 9 — VFS compare-and-swap commit
 
@@ -284,49 +292,48 @@ The success response carries `event_id`, `committed_at`, and
 
 For every non-`event` envelope the kernel durably records a commit intent
 before the stage-9 VFS write. If the writer dies between stages 9 and 10,
-`recover()` (run once per kernel before its first operation, and before the next
-commit on the affected path) resolves each leftover intent:
+the startup recovery scan or the next commit on the affected path resolves a
+leftover intent. Hosts can also call `recover()` explicitly. See
+`src/kernel.mjs:107` and `src/intents.mjs:150`:
 
 ```mermaid
 stateDiagram-v2
   [*] --> intent_recorded: stage 9 intent journal write
   intent_recorded --> committed: event found in log
-  intent_recorded --> rolled_back: vault has prior digest
-  intent_recorded --> discarded: vault unchanged (stage 9 never landed)
-  intent_recorded --> conflict: vault changed outside kernel
+  intent_recorded --> rolled_back: vault has intended post-write digest
+  intent_recorded --> discarded: vault has prior digest
+  intent_recorded --> conflict: vault matches neither digest
+  intent_recorded --> failed: recovery error retains intent
+  failed --> intent_recorded: later recovery attempt
   committed --> [*]
   rolled_back --> [*]
   discarded --> [*]
   conflict --> [*]
 ```
 
-*Figure: the four outcomes `resolveIntent` may return for a commit intent whose
-writer is gone. The event is the commit point: if it is in the log the commit
-stands; if not, the vault is returned to its prior content.*
+*Figure: outcomes for an intent whose writer is gone. The event record takes
+precedence. Recovery restores prior contents when the vault still matches the
+intended post-write state.*
 
 The decision is made from the event log and the vault's current digest — both
 computed by the kernel over raw bytes — so it does not depend on a VFS's version
 scheme. A `failed` outcome keeps the intent for a later attempt; a `conflict`
 quarantines the intent (in `FileIntentJournal`) under `unresolved/` so it is not
-silently lost. A live writer's intent is never touched: the intent journal's
-per-path lock and the `INTENT_LOCK_DEFAULTS` (40 s timeout, 5 min stale
-threshold) ensure recovery never rolls back a commit that is still running.
-
-See Mutation commit (above) for the operational view
-of this pipeline.
+silently lost. Intent locks use a 40-second acquisition timeout for writes
+and a five-minute stale threshold. Explicit file-journal recovery makes a
+zero-timeout acquisition attempt and reports `in_flight` if the lock remains
+held. See `src/intents.mjs:23` and `src/intents.mjs:170`.
 
 ## The legacy role → capability translation
 
-`src/engine.mjs` is a compatibility façade for the pre-0.9
-`createEngine().processOperation()` API. It contains no second mutation
-implementation: `createEngine()` builds a `createKernel()` per
-`(vaultRoot, eventLogDir)` pair and forwards every envelope to
-`kernel.execute()`. Its only added behavior is **legacy principal translation**:
+The [engine façade](../architecture/engine.md) derives a legacy principal from
+`actor.role` when the caller supplies neither `verifyPrincipal` nor a principal
+in the call options. See `src/engine.mjs:57` and `src/engine.mjs:127`.
 
 - `actor.role === 'system'` → a `system` principal with `*:*` (unconditional
-  bypass, not data-driven; there is no `roles/system/ROLE.md`).
+  system bypass under the default authorizer).
 - `actor.role === 'admin'` → a `human` principal with `*:*` (hardcoded, regardless
-  of what `roles/admin/ROLE.md` says — a file there can only add, never restrict).
+  of the contents of any `roles/admin/ROLE.md`).
 - Any other role name → read `roles/<role>/ROLE.md` from the target vault and
   translate its `permissions` via `legacyRoleCapabilities` into 0.9
   capabilities. A missing role file means zero permissions.
@@ -364,8 +371,9 @@ message is informational. The kernel exports the frozen `ERROR_CODES` array:
 | `internal_error` | 500 | Unrecoverable store, commit, or recovery failure |
 
 The mapping lives in `src/http.mjs` as `ERROR_STATUS`, and
-`statusForResponse(response)` returns `201` for a fresh commit, `200` for a
-replay or dry run, and `ERROR_STATUS[code] || 500` otherwise. A transport
+`statusForResponse(response)` returns `200` for a success carrying `replay`
+or `dry_run`, `201` for other successes (including `unchanged`), and
+`ERROR_STATUS[code] || 500` otherwise. See `src/http.mjs:4`. A transport
 (`createCommandHandler`) authenticates a request, parses the envelope, forwards
 it to `kernel.execute`, and maps the response — it is never a writer.
 
@@ -412,7 +420,5 @@ that satisfy these contracts; it never forks the kernel. See
   enforces.
 - [Host adapters](../integrations/host-adapters.md) — the VFS, event, lease, and
   idempotency adapter contracts.
-- Mutation commit (above) — the operational view of
-  this pipeline.
-- `docs/help/roles.md` — the fail-closed RBAC model and
-  the `system`/`admin`/absent role behaviors.
+- [Conformance and testing](../operations/conformance-and-testing.md) covers
+  the fixture, engine, and adapter checks.

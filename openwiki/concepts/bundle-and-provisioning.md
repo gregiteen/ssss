@@ -1,5 +1,5 @@
 ---
-type: "Reference"
+type: concept
 title: "Bundle format & provisioning contract"
 openwiki_generated: true
 sources:
@@ -23,6 +23,8 @@ generated: { by: "openwiki/0.7.3", at: "2026-11-05T03:00:17.523Z" }
 verified:
   - by: openwiki/0.7.3
     at: 2026-11-07T21:30:52.865Z
+description: "The .ucw bundle carries portable vault files and the manifest needed to plan an installation or upgrade."
+tags: [bundle, portability, provisioning, imports, upgrades]
 ---
 
 
@@ -70,16 +72,20 @@ The manifest-required fields are fixed by the `bundle` contract in
 `ssss_core_version`, `required_extensions`, `export_profile`,
 `primitive_inventory`, `provisioning`, `file_count`, and `provenance`. Optional
 manifest fields are `parameters`, `source_workspace_id` (operator-identifying —
-carried **only** in a `backup` profile), and `branding`. Each `files[]` entry
-is exactly `{ path, content }`, and `primitive_inventory` counts every file by
-its registry `type` — it is registry-driven, not a closed category enum.
+carried **only** in a `backup` profile), and `branding`. The reference validator expects `parameters` to be an array,
+and the exporter emits one even when it is empty. Each exported file entry
+is `{ path, content }`. The exporter counts typed files by their front matter
+`type` and can also include untyped `index.md` and `log.md` files. See
+`registry/core.json:288`, `src/bundle.mjs:170`, and `src/bundle.mjs:273`.
 
 ### Integrity and canonical serialization
 
 `provenance.content_hash` is `sha256` over the **canonical** (path-sorted)
-serialization of `files`: files are sorted by byte order of `path`, then
-serialized as `{ path, content }` objects. Equal vault state therefore yields a
-byte-identical bundle, so exports are diffable and cacheable.
+serialization of `files`: files are sorted by JavaScript string comparison of `path`, then
+serialized as `{ path, content }` objects inside a JSON array. The same files
+yield the same hash. With equal export options and manifest metadata, the
+exported JSON is also the same. See `src/bundle.mjs:53`,
+`src/bundle.mjs:116`, and `src/bundle.mjs:142`.
 `validateBundle` recomputes the hash and rejects any mismatch — a bundle
 cannot be silently edited. Validation also checks that `file_count` matches
 the actual array length, that `dependencies.integrity.content_hash` (if
@@ -104,13 +110,15 @@ the registry, and keeps only the classes the profile permits. The
 
 | Profile | Includes | `resource_bound` | `tenant_private` |
 |---------|----------|------------------|------------------|
-| `backup` | `structural`, `tenant_private`, `resource_bound` | kept whole | kept (encrypted at rest) |
+| `backup` | `structural`, `tenant_private`, `resource_bound` | kept whole | kept |
 | `template` | `structural`, `resource_bound` | requirement declaration only | excluded |
 | `sale` | `structural`, `resource_bound` | requirement declaration only | excluded |
 
 `tenant_private` primitives (conversations, runs, tasks, customer data) never
-ship in a `template` or `sale` bundle — an exporter MUST drop them, and a host
-MUST reject a `template`/`sale` export that would emit one.
+ship in a valid `template` or `sale` bundle. The reference CLI serializes
+`backup` bundles as plain JSON. The registry requires hosts to protect
+private backup data with encryption at rest. See `src/bundle.mjs:34`,
+`src/bundle.mjs:189`, `scripts/cmd-export.mjs:68`, and `registry/core.json:269`.
 
 ### Requirement declarations for `resource_bound` primitives
 
@@ -124,13 +132,15 @@ seller's resource value is stripped; only the *requirement* ships.
 At the same time `ensureRequirementDeclarations` generates the manifest
 machinery a buyer uses to satisfy those requirements:
 
-- a `bind-<type>` **provisioning step** (`{ id, label, system, mode: 'provision', required: true, notes }`) whose `system` is mapped from the resource kind (`domain`→`domains`, `email`/`mailbox`→`email`, `phone_number`→`phone`, else `accounts`); and
+- a `bind-<type>` **provisioning step** (`{ id, label, system, mode: 'provision', required: true, notes }`) whose `system` is mapped from the resource kind (`domain` → `domains`, `email` or `mailbox` → `email`, `phone` → `phone`, `api_connection` → `automation`, otherwise `accounts`); and
 - a **parameter** per bound field (`{ key, label, type: 'string', scope: 'workspace', source: 'user', required: false, description }`), unless an alias for that field already exists in the manifest's `parameters`.
 
 For example, the reference bundle's `resources/domain.md` (a `resource` with
 `kind: domain`, `binds: REQUIREMENT`) ships in the `sale` profile and yields a
-`bind-resource` step plus `resource_binds` and `domain`/`resource_domain`
-parameter aliases — the buyer binds their own domain at provision time.
+`bind-resource` step. The fixture already declares the `domain` parameter
+so the exporter skips adding a redundant `resource_binds` parameter.
+Provisioning accepts `domain` as a binding alias for the resource’s `binds`
+field. See `src/bundle.mjs:58` and `scripts/build-reference-bundle.mjs:134`.
 
 ## Parameters
 
@@ -164,16 +174,16 @@ sequenceDiagram
 
 | Verb | Signature | What it does |
 |------|-----------|--------------|
-| `export` | vault + profile → bundle | Pure. Profile-filtered, content-hashed; equal vault + profile yield a byte-identical bundle. |
+| `export` | vault + profile → bundle | Pure. Profile-filtered, content-hashed; equal vault contents and export options yield the same bundle. |
 | `provision` | bundle + params → plan | Resolves parameters, link integrity under id-remap → an ordered list of Operation Contract envelopes. Touches no filesystem. |
 | `import` | plan + engine → state | Replays each envelope through the §6 engine. Idempotent. |
 
 ```bash
 ssss export ./vault --profile sale --out fest.ucw.json
-ssss provision fest.ucw.json --param domain=acme.live --out plan.json
+ssss provision fest.ucw.json --param domain=tenant.example --out plan.json
 ssss import --plan plan.json --vault ./new-tenant
 # or in one step:
-ssss import fest.ucw.json --vault ./new-tenant --param domain=acme.live
+ssss import fest.ucw.json --vault ./new-tenant --param domain=tenant.example
 ```
 
 ## Determinism & idempotency
@@ -186,12 +196,13 @@ of files, which makes the `content_hash` stable and the bundle diffable.
 
 `provisionBundle` honors a `--prefix` that relocates every file under a target
 path. When a prefix is applied it remaps each file's `slug` and `id` to a
-deterministic, prefix-scoped value (`sha256(workspace_id + ':' + slug)`,
-truncated), sets `workspace_id`, and rewrites both frontmatter reference paths
-and body `[[links]]`/``[text](rel.md)`` links to follow the remap. Every internal
-link that resolved in the source must resolve in the target after the move, or
-provision fails closed — a `[[ref]]` that points at a file not present in the
-bundle is a **dangling link** and the plan is rejected.
+prefix-scoped value ending in the first 12 hex characters of
+`sha256(workspaceId + ":" + originalValue)`. It updates an existing
+`workspace_id` field and rewrites typed front matter references and matching
+body links. The dangling-link check scans `[[...]]` links for a matching slug,
+target path without `.md`, or basename without `.md`. Registry-declared
+references are checked separately. See `src/bundle.mjs:443`,
+`src/bundle.mjs:589`, and `src/bundle.mjs:682`.
 
 ### Idempotency keys
 
@@ -203,7 +214,7 @@ prov- + sha256(workspace_id + ':' + path + ':' + contentDigest).slice(0,24)
 
 Because the key is a pure function of the workspace, the file's target path,
 and its content, re-importing the same plan commits nothing new — `import`
-reports the `unchanged (idempotent)` count rather than re-writing. The conformance
+reports the `unchanged (idempotent)` count for a successful re-import. The conformance
 runner round-trips the reference bundle as **validate → provision → import →
 re-import**, proving the re-import is a no-op.
 
@@ -214,11 +225,15 @@ plan that mixes `dry_run` and commit envelopes, then **preflights every
 envelope** with `engine.processOperation` under `dry_run: true` (using
 in-plan references resolved against the planned documents) *before the first
 real commit*. Only if every preflight succeeds does it replay the plan for
-real; a single invalid document aborts the whole import, so a late schema,
-reference, or authorization failure can never leave a partial installation.
-A `--dry-run` import validates everything and reports `wouldCommit` instead of
-committing. Because each envelope carries its idempotency key, a second import
-of the same plan is a no-op (every result is `replay`/`unchanged`).
+real, one envelope at a time. A failed preflight prevents all commits.
+A failure during the commit pass can leave earlier successful envelopes
+applied. The library reports `wouldCommit` for a plan marked `dry_run`.
+`ssss import <bundle> --vault <dir> --dry-run` marks the generated envelopes
+for preview, but the CLI still creates the vault directory if absent. With
+`--plan`, preview mode comes from the saved envelopes. Generate a preview plan
+with `ssss provision <bundle> --dry-run --out plan.json`. See
+`src/bundle.mjs:768`, `scripts/cmd-import.mjs:31`, and
+`scripts/cmd-provision.mjs:54`.
 
 ## Provisioning steps & binding vocabulary
 
@@ -233,23 +248,28 @@ Binding edges use relations like `uses_brand`, `owns_domain`,
 across bundles uses `installMode ∈ optional | recommended | required`, and a
 `required` bundle dependency that is missing is an error. Provision resolves
 `resource_bound` fields by matching their `REQUIREMENT` placeholder to a
-parameter (by field key or its aliases) and records the binding; an unbound
-*required* resource fails the plan unless running in `dry_run`.
+parameter supplied by the caller (by field key or an alias) and records the
+binding. Dry-run planning suppresses the unbound resource error, while
+unresolved required parameters still make the plan fail. See
+`src/bundle.mjs:454` and `src/bundle.mjs:650`.
 
 ## Upgrades via structural patches (§17.4)
 
 `upgradeBundle(installed, next, opts)` moves an installed bundle to a new
-version. It produces only structural patch envelopes and never touches
-`tenant_private` data: `tenant_private` files in the `next` bundle are skipped
-and a would-be modification of an installed `tenant_private` file is an error.
-For each structural file it either emits a full **`operation`** envelope (new
+version. It plans changes for non-private files. A `tenant_private` file in
+the next bundle is skipped or reported as an error if it targets an existing
+path. The kernel also guards installed tenant-private state when it receives
+an upgrade envelope. For each eligible file the planner either emits a full
+**`operation`** envelope (new
 file), skips an identical file, or emits a **`patch`** envelope (frontmatter or
 `__body__` diff) with an `expected_before_hash` guarding the installed
 pre-image. Every upgrade also emits a `migration` primitive document recording
 `from_version`/`to_version`, `status: applied`, and the list of modified paths.
-Each envelope carries a deterministic idempotency key derived from the
-workspace, target path, version, and pre-image hash, so an upgrade is safe to
-replay.
+Create keys use the workspace, target path, and target version. Patch keys
+also include the pre-image hash. The migration key uses the workspace, path,
+and migration ID. Reuse the same plan for an identical replay, since creating
+a new plan can change the migration timestamp. See `src/bundle.mjs:827` and
+`src/kernel.mjs:359`.
 
 ## Commands & references
 
@@ -267,5 +287,6 @@ replay.
 See also the [Operation Contract](operation-contract.md) (§6 envelopes and the
 engine replay path), [Registry & portability](registry-and-portability.md)
 (§5.5 portability classes and the registry), and
-Conformance and testing (the
-shared fixture suite and the reference-bundle round-trip).
+[Conformance and testing](../operations/conformance-and-testing.md) for the
+reference-bundle round-trip. See [Release artifacts](../operations/release-artifacts.md)
+for the versioned fixture and SBOM.

@@ -1,19 +1,31 @@
 ---
+title: "OpenWiki index"
+description: "Find SSSS guides, architecture, concepts, integrations, and release references."
+type: overview
 okf_version: "0.2"
+tags: [ssss, index]
 ---
 
-# Files
+# OpenWiki index
 
-- [SSSS system architecture](architecture.md) - Layered architecture of the dependency-free SSSS reference implementation, from spec and registry through the mutation kernel and adapters to the runtime, semantic, and bundle layers, plus the vault→bundle→tenant lifecycle and the commit pipeline.
+## Start here
+
+- [Quickstart](quickstart.md)
+- [Repository overview](README.md)
+- [System architecture](architecture.md)
+
+## Browse by area
+
+- [Architecture](architecture/index.md)
+- [Concepts](concepts/index.md)
+- [Integrations](integrations/index.md)
+- [Operations](operations/index.md)
+
+## Total Recall
+
 - [IDE personalization](ide.md)
 - [Memory](memory.md)
-- [Quickstart](quickstart.md) - Introduction to using SSSS as a database-free, Markdown-first schema and mutation contract for AI-agent state.
-- [OpenWiki — SSSS](README.md) - Root index for the SSSS reference-implementation OpenWiki: distinguishes the SSSS spec/registry/kernel/bundle/runtime/semantic layer from the Total Recall brain/IDE operational layer and routes into the concept, workflow, operations, and integrations pages.
-- [Secrets & API keys](secrets.md)
+- [Secrets and API keys](secrets.md)
 - [Skills](skills.md)
 
-# Directories
-
-- [architecture](architecture/)
-- [concepts](concepts/)
-- [integrations](integrations/)
+Sources: `README.md:1`, `package.json:5`, `scripts/ssss.mjs:24`.
