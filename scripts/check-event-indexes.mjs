@@ -24,32 +24,46 @@ function child(root, mode, id) {
   return { pid: processHandle.pid, done };
 }
 
-async function waitFor(file) {
+async function waitFor(file, present = true) {
   const deadline = Date.now() + 5000;
-  while (!fs.existsSync(file)) {
+  while (fs.existsSync(file) !== present) {
     if (Date.now() >= deadline) throw new Error(`File was not signalled: ${file}`);
     await delay(5);
   }
 }
 
+function pauseWorker(root, ready, release) {
+  fs.writeFileSync(path.join(root, ready), '');
+  const deadline = Date.now() + 6000;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  while (!fs.existsSync(path.join(root, release))) {
+    if (Date.now() >= deadline) throw new Error(`Worker was not released: ${ready}`);
+    Atomics.wait(sleeper, 0, 0, 5);
+  }
+}
+
 async function runWorker(root, mode, id) {
   const store = new JsonlEventStore(root, options);
+  const lock = path.join(root, 'workspace.jsonl.lock');
   if (mode === 'crash') {
-    await withFileLock(path.join(root, 'workspace.jsonl.lock'), () => process.exit(0));
+    await withFileLock(lock, () => process.exit(0));
     return;
   }
   if (mode === 'slow') {
     const fsync = fs.fsyncSync;
     fs.fsyncSync = (fd) => {
-      fs.writeFileSync(path.join(root, 'held'), '');
-      const deadline = Date.now() + 6000;
-      const sleeper = new Int32Array(new SharedArrayBuffer(4));
-      while (!fs.existsSync(path.join(root, 'release'))) {
-        if (Date.now() >= deadline) throw new Error('Slow writer was never released.');
-        Atomics.wait(sleeper, 0, 0, 5);
-      }
+      pauseWorker(root, 'held', 'release');
       fs.fsyncSync = fsync;
       return fsync(fd);
+    };
+  } else if (mode === 'pause-reap') {
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (file) => {
+      if (file === lock) {
+        pauseWorker(root, 'reap-held', 'release-reap');
+        fs.unlinkSync = unlink;
+      }
+      return unlink(file);
     };
   } else {
     fs.writeFileSync(path.join(root, `waiting-${id}`), '');
@@ -231,15 +245,22 @@ async function verifyLocks(vault) {
   const dead = child(root, 'crash', 'dead');
   assert.deepEqual(await dead.done, { code: 0, signal: null });
   assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, dead.pid);
-  const racers = ['three', 'four', 'five', 'six'];
+  const reaper = child(root, 'pause-reap', 'three');
+  await waitFor(path.join(root, 'reap-held'));
+  const racers = ['four', 'five', 'six'];
   const recovered = racers.map((id) => child(root, 'write', id));
+  await waitFor(lock, false);
+  assert.equal(fs.readFileSync(path.join(root, 'workspace.jsonl'), 'utf8'), line(event('first')) + line(event('second')),
+    'A replacement writer entered while a stale reclaim was in progress');
+  fs.writeFileSync(path.join(root, 'release-reap'), '');
+  assert.deepEqual(await reaper.done, { code: 0, signal: null });
   for (const writer of recovered) assert.deepEqual(await writer.done, { code: 0, signal: null });
   assert.equal(fs.existsSync(lock), false);
   const store = new JsonlEventStore(root);
   const entries = [];
   for await (const entry of store.replay({ workspaceId: 'workspace' })) entries.push(entry.event.event_id);
   assert.deepEqual(entries.slice(0, 3), ['archived', 'first', 'second']);
-  assert.deepEqual(entries.slice(3).sort(), racers.sort());
+  assert.deepEqual(entries.slice(3).sort(), ['three', ...racers].sort());
 }
 
 if (process.argv[2] === '--worker') {

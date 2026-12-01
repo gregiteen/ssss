@@ -81,7 +81,9 @@ function processStart(pid) {
       return start && `linux:${start}`;
     }
     if (process.platform === 'darwin') {
-      return execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
+      return execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000,
+      }).trim() || undefined;
     }
   } catch { /* An unreadable start time is not evidence that the process is gone. */ }
 }
@@ -139,6 +141,9 @@ function tryAcquire(lockPath, createDir) {
 }
 
 function reapersPending(directory) {
+  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isDirectory()) throw new Error(`Invalid lock recovery directory '${path.basename(directory)}'.`);
   let markers;
   try { markers = fs.readdirSync(directory); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -158,6 +163,7 @@ function reapersPending(directory) {
 
 function recover(lockPath, directory, staleMs) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(directory).isDirectory()) throw new Error(`Invalid lock recovery directory '${path.basename(directory)}'.`);
   const marker = path.join(directory, `${HOST_ID}.${process.pid}.${crypto.randomUUID()}`);
   fs.mkdirSync(marker, { mode: 0o700 });
   try {
@@ -192,7 +198,7 @@ function abandon(owned) {
 export async function withFileLock(lockPath, fn, options = {}) {
   const timeoutMs = options.timeoutMs ?? FILE_LOCK_DEFAULTS.timeoutMs;
   const staleMs = options.staleMs ?? FILE_LOCK_DEFAULTS.staleMs;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const directory = `${lockPath}.reapers`;
   let owned;
   try {
@@ -209,7 +215,7 @@ export async function withFileLock(lockPath, fn, options = {}) {
         snapshot = readLock(lockPath);
         if (!snapshot && !reapersPending(directory)) continue;
       }
-      if (Date.now() >= deadline) throw new FileLockTimeoutError(lockPath, snapshot);
+      if (performance.now() >= deadline) throw new FileLockTimeoutError(lockPath, snapshot);
       await new Promise((resolve) => setTimeout(resolve, delay * (1 + Math.random())));
     }
   } catch (error) {
