@@ -381,7 +381,7 @@ file, so at most one racer wins:
 
 - **Acquire:** create the lock with `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` and write
   a holder record: `{ pid, host, scope, token, acquired_at, process_start }`
-  (`tryAcquire`, `src/file-lock.mjs:110`). `scope` is a hash of the hostname, and
+  (`tryAcquire`, `src/file-lock.mjs:114`). `scope` is a hash of the hostname, and
   on Linux also the boot ID and PID namespace. `process_start` is the holder's
   start time from `/proc/<pid>/stat` on Linux or `ps -p <pid> -o lstart=` on
   macOS, when readable. The open descriptor's `fstat` is the proof of ownership.

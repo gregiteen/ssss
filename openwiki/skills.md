@@ -8,7 +8,7 @@ tags: [ssss, skills, protocol]
 # Skills
 
 The npm package includes `skills/ssss/`. Its entry point,
-`skills/ssss/SKILL.md`, declares version `0.14.6` and routes to
+`skills/ssss/SKILL.md`, declares version `0.14.7` and routes to
 `skills/ssss/core/SKILL.md`. The portable core points to its bundled
 copies of the normative spec and core registry in
 `skills/ssss/core/references/`. See `package.json:50`,

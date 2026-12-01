@@ -48,7 +48,7 @@ Without `--workspace`, the command takes every file named
 
 ## Output
 
-The command prints one JSON line on stdout (`scripts/cmd-events.mjs:28`,
+The command prints one JSON line on stdout (`scripts/cmd-events.mjs:32`,
 `src/events.mjs:464`):
 
 | Field | Meaning |
