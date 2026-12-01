@@ -104,7 +104,8 @@ class LogChanged extends Error {}
 
 function logStat(file) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (stat && !stat.isFile()) throw new Error('Symlinked or non-regular event logs are forbidden.');
+  if (stat?.isSymbolicLink()) throw new Error('Symlinked event logs are forbidden.');
+  if (stat && !stat.isFile()) throw new Error('Non-regular event logs are forbidden.');
   return stat;
 }
 

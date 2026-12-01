@@ -94,6 +94,7 @@ function mayReap(snapshot, staleMs) {
 const sameFile = (a, b) => a?.dev === b.dev && a.ino === b.ino;
 
 function tryAcquire(lockPath, createDir) {
+  if (ownStart === undefined) ownStart = processStart(process.pid) ?? null;
   let fd;
   try { fd = fs.openSync(lockPath, CREATE_EXCLUSIVE, 0o600); }
   catch (error) {
@@ -109,7 +110,7 @@ function tryAcquire(lockPath, createDir) {
   try {
     const holder = {
       pid: process.pid, host: HOST, scope: HOST_ID, token: crypto.randomUUID(),
-      acquired_at: new Date().toISOString(), process_start: (ownStart ??= processStart(process.pid) ?? null),
+      acquired_at: new Date().toISOString(), process_start: ownStart,
     };
     fs.writeFileSync(fd, JSON.stringify(holder));
     return { fd, stat, holder };
@@ -178,24 +179,26 @@ export async function withFileLock(lockPath, fn, options = {}) {
   const deadline = Date.now() + timeoutMs;
   const directory = `${lockPath}.reapers`;
   let owned;
-  for (let delay = 1; ; delay = Math.min(delay * 2, 50)) {
-    if (!owned && !reapersPending(directory)) owned = tryAcquire(lockPath, options.createDir);
-    if (owned && !reapersPending(directory)) {
-      if (sameFile(fs.lstatSync(lockPath, { throwIfNoEntry: false }), owned.stat)) break;
-      fs.closeSync(owned.fd);
-      owned = null;
+  try {
+    for (let delay = 1; ; delay = Math.min(delay * 2, 50)) {
+      if (!owned && !reapersPending(directory)) owned = tryAcquire(lockPath, options.createDir);
+      if (owned && !reapersPending(directory)) {
+        if (sameFile(fs.lstatSync(lockPath, { throwIfNoEntry: false }), owned.stat)) break;
+        fs.closeSync(owned.fd);
+        owned = null;
+      }
+      let snapshot = readLock(lockPath);
+      if (!owned && mayReap(snapshot, staleMs)) {
+        recover(lockPath, directory, staleMs);
+        snapshot = readLock(lockPath);
+        if (!snapshot && !reapersPending(directory)) continue;
+      }
+      if (Date.now() >= deadline) throw new FileLockTimeoutError(lockPath, snapshot);
+      await new Promise((resolve) => setTimeout(resolve, delay * (1 + Math.random())));
     }
-    let snapshot = readLock(lockPath);
-    if (!owned && mayReap(snapshot, staleMs)) {
-      recover(lockPath, directory, staleMs);
-      snapshot = readLock(lockPath);
-      if (!snapshot && !reapersPending(directory)) continue;
-    }
-    if (Date.now() >= deadline) {
-      if (owned) abandon(owned);
-      throw new FileLockTimeoutError(lockPath, snapshot);
-    }
-    await new Promise((resolve) => setTimeout(resolve, delay * (1 + Math.random())));
+  } catch (error) {
+    if (owned) abandon(owned);
+    throw error;
   }
   const heartbeat = setInterval(() => {
     const now = Date.now() / 1000;
