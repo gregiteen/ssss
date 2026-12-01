@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { withFileLock } from './file-lock.mjs';
-import { fsyncDirectory, resolveStorageRoot } from './durable-fs.mjs';
+import { fsyncDirectory, resolveStorageRoot, writeFileSyncDurable } from './durable-fs.mjs';
 
 // UUIDv5 namespace for event ids derived from idempotency keys.
 const IDEMPOTENT_EVENT_NAMESPACE = Buffer.from('6f1c2d9e4b7a4e0c9f35a1d8c3b2e7f4', 'hex');
@@ -91,7 +91,21 @@ function openLog(file, flags, mode) {
 }
 
 function sameStat(a, b) {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+  return sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+const sameFile = (a, b) => Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
+const fingerprint = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
+const archiveIndexPath = (file) => `${file}.index.json`;
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+const hashPattern = /^[a-f0-9]{64}$/;
+const newline = Buffer.from('\n');
+class LogChanged extends Error {}
+
+function logStat(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) throw new Error('Symlinked or non-regular event logs are forbidden.');
+  return stat;
 }
 
 /**
@@ -99,16 +113,16 @@ function sameStat(a, b) {
  * the complete log. Each record carries the byte offset of its line, and
  * `complete: false` for a final line with no newline yet (an append in flight).
  */
-function* logRecords(fd, size) {
+function* logRecords(fd, size, start = 0) {
   const buffer = Buffer.alloc(64 * 1024);
-  let position = 0, start = 0, pending = [];
+  let position = start, pending = [];
   while (position < size) {
     const read = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
     if (read === 0) break;
     let from = 0, newline;
     while ((newline = buffer.indexOf(0x0a, from)) !== -1 && newline < read) {
       pending.push(buffer.subarray(from, newline));
-      yield { offset: start, text: Buffer.concat(pending).toString('utf8'), complete: true };
+      yield { offset: start, end: position + newline + 1, bytes: Buffer.concat(pending), complete: true };
       pending = [];
       start = position + newline + 1;
       from = newline + 1;
@@ -117,34 +131,104 @@ function* logRecords(fd, size) {
     if (from < read) pending.push(Buffer.from(buffer.subarray(from, read)));
     position += read;
   }
-  if (pending.length) yield { offset: start, text: Buffer.concat(pending).toString('utf8'), complete: false };
+  if (pending.length) yield { offset: start, end: position, bytes: Buffer.concat(pending), complete: false };
 }
 
 function* logLines(fd, size) {
-  for (const record of logRecords(fd, size)) yield record.text;
+  for (const record of logRecords(fd, size)) yield record.bytes.toString('utf8');
 }
 
-/**
- * Read every event_id and the first offset of every idempotency key, bounded
- * to the bytes covered by the returned stat. A reader outside the append lock
- * passes `partialTail` so another writer's in-flight line is skipped instead
- * of failing to parse; the index then records that it is partial.
- */
-function loadIndex(file, { partialTail = false } = {}) {
-  const fd = openLog(file, fs.constants.O_RDONLY | NOFOLLOW);
+/** Read the unindexed suffix of a stable file or an append-only live snapshot. */
+function loadIndex(file, stat, cached, partialTail = false) {
+  let fd;
+  try { fd = openLog(file, fs.constants.O_RDONLY | NOFOLLOW); }
+  catch (error) { if (error.code === 'ENOENT') throw new LogChanged(file); throw error; }
   try {
-    const stat = fs.fstatSync(fd), ids = new Set(), keys = new Map();
-    let partial = false;
-    for (const { offset, text, complete } of logRecords(fd, stat.size)) {
-      if (!text.trim()) continue;
+    const current = fs.fstatSync(fd);
+    if (!sameStat(stat, current) && !(partialTail && sameFile(stat, current) && current.size > stat.size)) {
+      throw new LogChanged(file);
+    }
+    const ids = new Set(), keys = new Map();
+    const hash = cached?.hash.copy() || crypto.createHash('sha256');
+    let end = cached?.end || 0;
+    let partial = false, terminated = true;
+    for (const { offset, end: next, bytes, complete } of logRecords(fd, stat.size, end)) {
       if (!complete && partialTail) { partial = true; continue; }
-      const event = JSON.parse(text);
-      ids.add(event.event_id);
-      if (typeof event.idempotency_key === 'string' && !keys.has(event.idempotency_key)) {
-        keys.set(event.idempotency_key, { file, offset });
+      hash.update(bytes);
+      if (complete) hash.update(newline);
+      end = next;
+      terminated = complete;
+      const text = bytes.toString('utf8');
+      if (text.trim()) {
+        const event = JSON.parse(text);
+        ids.add(event.event_id);
+        if (typeof event.idempotency_key === 'string' && !keys.has(event.idempotency_key)) keys.set(event.idempotency_key, offset);
       }
     }
-    return { ids, keys, stat, partial };
+    if (end !== stat.size && !partial) throw new LogChanged(file);
+    if (cached) {
+      for (const id of ids) cached.ids.add(id);
+      for (const [key, offset] of keys) if (!cached.keys.has(key)) cached.keys.set(key, offset);
+    }
+    return { ids: cached?.ids || ids, keys: cached?.keys || keys, stat, hash, end, partial, terminated };
+  } finally { fs.closeSync(fd); }
+}
+
+/** Sidecars are derived data. Verify the checksum before using any offsets. */
+function readArchiveIndex(file, stat) {
+  let fd;
+  try {
+    fd = fs.openSync(archiveIndexPath(file), fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NOFOLLOW);
+    const sidecarStat = fs.fstatSync(fd);
+    if (!sidecarStat.isFile()) return null;
+    const { body, checksum } = JSON.parse(fs.readFileSync(fd, 'utf8'));
+    if (typeof body !== 'string' || sha256(body) !== checksum) return null;
+    const { version, source, digest, ids, missingId, keys } = JSON.parse(body);
+    if (version !== 1 || JSON.stringify(source) !== JSON.stringify(fingerprint(stat)) || !hashPattern.test(digest)
+      || !Array.isArray(ids) || !Array.isArray(keys) || !keys.every((entry) =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && Number.isSafeInteger(entry[1]) && entry[1] >= 0 && entry[1] < stat.size)) return null;
+    const uniqueIds = new Set(ids);
+    if (missingId) uniqueIds.add(undefined);
+    return { ids: uniqueIds, keys: new Map(keys), digest, stat, sidecarStat };
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError || ['ENOENT', 'ELOOP'].includes(error.code)) return null;
+    throw error;
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function publishArchiveIndex(file, part, stat) {
+  const index = archiveIndexPath(file);
+  const temp = `${index}.${crypto.randomUUID()}.tmp`;
+  const digest = part.digest || part.hash.copy().digest('hex');
+  const body = JSON.stringify({
+    version: 1, source: fingerprint(stat), digest,
+    ids: [...part.ids].filter((id) => id !== undefined), missingId: part.ids.has(undefined), keys: [...part.keys],
+  });
+  try {
+    writeFileSyncDurable(temp, `${JSON.stringify({ body, checksum: sha256(body) })}\n`);
+    const sidecarStat = fs.lstatSync(temp);
+    if (!sameStat(stat, logStat(file))) throw new LogChanged(file);
+    fs.renameSync(temp, index);
+    fsyncDirectory(path.dirname(index));
+    // The rename can change ctime. Cache the identity actually published.
+    const published = fs.lstatSync(index);
+    return { ids: part.ids, keys: part.keys, digest, stat, sidecarStat: sameFile(sidecarStat, published) ? published : null };
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
+function hashArchive(file, stat) {
+  const fd = openLog(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NOFOLLOW);
+  try {
+    if (!sameStat(stat, fs.fstatSync(fd))) throw new LogChanged(file);
+    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
+    for (let pos = 0; pos < stat.size;) {
+      const read = fs.readSync(fd, buffer, 0, Math.min(buffer.length, stat.size - pos), pos);
+      if (read === 0) throw new LogChanged(file);
+      hash.update(buffer.subarray(0, read));
+      pos += read;
+    }
+    if (!sameStat(stat, fs.fstatSync(fd))) throw new LogChanged(file);
+    return hash.digest('hex');
   } finally { fs.closeSync(fd); }
 }
 
@@ -169,11 +253,7 @@ function readEventAt(file, offset) {
 }
 
 export class JsonlEventStore {
-  // Per-log index of event_ids, built on the first append to that log. Each
-  // index records the stat of the bytes it covers; any change (another store
-  // instance or process appended, or the file was replaced) rebuilds it.
-  // Appenders serialize on `<log>.lock` so the duplicate check and the append
-  // are atomic across processes.
+  // Closed archives and the append-only live cursor are cached separately.
   #indexes = new Map();
   constructor(root, options = {}) {
     this.root = resolveStorageRoot(root, options.createRoot !== false);
@@ -193,15 +273,15 @@ export class JsonlEventStore {
    * Archive segments for one workspace, in replay order.
    *
    * Segments are named `<workspaceId>.<seq>.jsonl` with a fixed-width
-   * zero-padded sequence, and replay() concatenates live-then-archives rather
-   * than relying on a plain alphabetical sort -- `default.0001.jsonl` sorts
-   * BEFORE `default.jsonl`, which would replay archived events out of order.
+   * zero-padded sequence. Replay concatenates archives in numerical order,
+   * then the live log.
    */
   #archives(workspaceId) {
     const prefix = `${workspaceId}.`;
     const suffix = '.jsonl';
     let names;
-    try { names = fs.readdirSync(this.root); } catch { return []; }
+    try { names = fs.readdirSync(this.root); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     return names
       .filter((n) => n.startsWith(prefix) && n.endsWith(suffix) && /^\d+$/.test(n.slice(prefix.length, -suffix.length)))
       .sort((a, b) => {
@@ -217,14 +297,11 @@ export class JsonlEventStore {
    * truncated, so no consumer holding a cursor loses a record: archives hold
    * strictly older events and replay() yields archives first, then live.
    *
-   * The duplicate-event_id index is rebuilt from the archives on demand by
-   * #index(), so uniqueness survives rotation.
+   * The live cursor already has the digest, IDs and key offsets for the new
+   * archive. Publish them before appending to the next live log.
    */
-  #rotate(file, workspaceId) {
-    if (this.maxBytes <= 0) return 0;
-    let size;
-    try { size = fs.lstatSync(file).size; } catch { return 0; }
-    if (size <= this.maxBytes) return 0;
+  #rotate(file, workspaceId, state) {
+    if (this.maxBytes <= 0 || (state.live?.stat.size || 0) <= this.maxBytes) return;
     // Continue the sequence from the highest existing archive rather than the
     // count, so a gap (a manually removed segment) cannot cause a collision.
     const existing = this.#archives(workspaceId);
@@ -234,54 +311,87 @@ export class JsonlEventStore {
       if (m) seq = Math.max(seq, Number(m[1]) + 1);
     }
     const target = path.join(this.root, `${workspaceId}.${String(seq).padStart(4, '0')}.jsonl`);
-    if (fs.existsSync(target)) return 0;
+    if (fs.existsSync(target)) return;
     try {
       fs.renameSync(file, target);
-      this.#indexes.delete(file);
-      this.#indexes.delete(target);
-      return 1;
     } catch {
       // Leave the oversized log in place rather than lose it; the next append
       // retries. Growth stays bounded by the cap check on every append.
-      return 0;
+      return;
+    }
+    const closed = state.live;
+    state.live = null;
+    const part = publishArchiveIndex(target, closed, logStat(target));
+    state.archives.set(target, part);
+    this.#mergeArchive(state, target, part);
+  }
+
+  #mergeArchive(state, file, part) {
+    for (const id of part.ids) state.ids.add(id);
+    for (const [key, offset] of part.keys) {
+      if (!state.keys.has(key)) state.keys.set(key, { file, offset });
     }
   }
-  // `partialTail` is for readers outside the append lock (see loadIndex). An
-  // index built that way is cached, but the append path never trusts it.
-  #index(file, { partialTail = false } = {}) {
-    const workspaceId = path.basename(file, '.jsonl');
-    let stat;
-    try { stat = fs.lstatSync(file); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      this.#indexes.delete(file);
-      stat = null;
-    }
-    if (stat?.isSymbolicLink()) throw new Error('Symlinked event logs are forbidden.');
-    const cached = this.#indexes.get(file);
-    if (cached && cached.stat && stat && sameStat(cached.stat, stat) && (partialTail || !cached.partial)) return cached;
-    // Duplicate detection spans the live log AND every archive segment:
-    // rotating a log must never let an already-recorded event_id be appended
-    // again. Archives are immutable, so their ids are collected once per
-    // rebuild; only the live file's stat decides when a rebuild is needed.
-    // Keys keep their first occurrence, oldest segment first.
-    const ids = new Set(), keys = new Map();
-    const merge = (part) => {
-      for (const id of part.ids) ids.add(id);
-      for (const [key, entry] of part.keys) if (!keys.has(key)) keys.set(key, entry);
-    };
+
+  #syncArchives(workspaceId, state, write) {
+    const archives = new Map();
+    let pending = false;
     for (const archive of this.#archives(workspaceId)) {
-      let archiveStat;
-      try { archiveStat = fs.lstatSync(archive); } catch { continue; }
-      if (archiveStat.isSymbolicLink()) throw new Error('Symlinked event logs are forbidden.');
-      merge(loadIndex(archive));
+      const stat = logStat(archive);
+      if (!stat) continue;
+      const previous = state.archives.get(archive);
+      const sidecarStat = fs.lstatSync(archiveIndexPath(archive), { throwIfNoEntry: false });
+      const sameSource = previous && sameStat(stat, previous.stat);
+      if (sameSource && sameStat(sidecarStat, previous.sidecarStat)) {
+        archives.set(archive, previous);
+        continue;
+      }
+      let part = readArchiveIndex(archive, stat);
+      if (!part) {
+        part = sameSource ? previous : loadIndex(archive, stat);
+        if (write) part = publishArchiveIndex(archive, part, stat);
+        else part = { ...part, sidecarStat: null };
+      }
+      pending ||= !part.sidecarStat;
+      archives.set(archive, part);
     }
-    if (!stat) return { ids, keys, stat: null, partial: false };
-    const live = loadIndex(file, { partialTail });
-    merge(live);
-    const index = { ids, keys, stat, partial: live.partial };
-    this.#indexes.set(file, index);
-    return index;
+    // The usual rotation only extends the archive list. Reaggregate when a
+    // previously known segment was replaced, removed or moved out of order.
+    const entries = [...archives];
+    const prefix = [...state.archives].every(([file, part], i) =>
+      entries[i]?.[0] === file && entries[i][1] === part);
+    if (!prefix) {
+      state.ids.clear();
+      state.keys.clear();
+    }
+    for (const [file, part] of entries.slice(prefix ? state.archives.size : 0)) this.#mergeArchive(state, file, part);
+    state.archives = archives;
+    state.pending = pending;
+  }
+
+  #index(file, write) {
+    const workspaceId = path.basename(file, '.jsonl');
+    const cached = this.#indexes.get(file);
+    const state = cached || { archives: new Map(), ids: new Set(), keys: new Map(), live: null };
+    const stat = logStat(file);
+    const previous = state.live;
+    if (!cached || !sameFile(previous?.stat, stat) || stat.size < previous.stat.size || (write && state.pending)) {
+      this.#syncArchives(workspaceId, state, write);
+    }
+    if (!stat) state.live = null;
+    else if (!previous || !sameStat(previous.stat, stat) || (write && previous.partial)) {
+      const tail = previous?.terminated && sameFile(previous.stat, stat)
+        && (stat.size > previous.stat.size || (previous.partial && sameStat(previous.stat, stat)));
+      state.live = loadIndex(file, stat, tail ? previous : null, !write);
+    }
+    // A reader can land between rotation's rename and its next append. If
+    // the live inode changed during the snapshot, re-discover the archives.
+    if (!write) {
+      const after = logStat(file);
+      if ((stat || after) && !sameFile(stat, after)) throw new LogChanged(file);
+    }
+    this.#indexes.set(file, state);
+    return state;
   }
   /**
    * The first event committed under (workspace, key), or null (spec §6.4).
@@ -292,10 +402,16 @@ export class JsonlEventStore {
   async findByIdempotencyKey(workspaceId, idempotencyKey) {
     const file = this.#file(workspaceId);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const entry = this.#index(file, { partialTail: true }).keys.get(idempotencyKey);
-      if (!entry) return null;
-      const event = readEventAt(entry.file, entry.offset);
-      if (event?.idempotency_key === idempotencyKey && event.workspace_id === workspaceId) return event;
+      try {
+        const state = this.#index(file, false);
+        const live = state.live?.keys.get(idempotencyKey);
+        const entry = state.keys.get(idempotencyKey) ?? (live === undefined ? null : { file, offset: live });
+        if (!entry) return null;
+        const event = readEventAt(entry.file, entry.offset);
+        if (event?.idempotency_key === idempotencyKey && event.workspace_id === workspaceId) return event;
+      } catch (error) {
+        if (!(error instanceof LogChanged) || attempt === 1) throw error;
+      }
       this.#indexes.delete(file);
     }
     return null;
@@ -305,14 +421,17 @@ export class JsonlEventStore {
     return withFileLock(`${file}.lock`, () => this.#appendLocked(file, event), this.lockOptions);
   }
   #appendLocked(file, event) {
-    const index = this.#index(file);
-    if (index.ids.has(event.event_id)) throw new Error(`Duplicate event_id '${event.event_id}'.`);
+    const state = this.#index(file, true);
+    if (state.ids.has(event.event_id) || state.live?.ids.has(event.event_id)) throw new Error(`Duplicate event_id '${event.event_id}'.`);
     // Rotate before writing so the live log never exceeds the cap by more than
     // a single line. Safe under the append lock: no other writer is mid-append.
-    const rotated = this.#rotate(file, event.workspace_id);
-    const line = `${JSON.stringify(event)}\n`;
-    this.#indexes.delete(file);
-    const before = rotated ? null : index.stat;
+    this.#rotate(file, event.workspace_id, state);
+    const live = state.live;
+    const before = live?.stat;
+    // A legacy log can end with a valid JSON record that has no separator.
+    const separator = live?.terminated === false ? '\n' : '';
+    const line = `${separator}${JSON.stringify(event)}\n`;
+    state.live = null;
     const fd = openLog(file, APPEND_FLAGS, 0o600);
     let after;
     try {
@@ -323,19 +442,49 @@ export class JsonlEventStore {
       after = fs.fstatSync(fd);
     } finally { fs.closeSync(fd); }
     if (!before) fsyncDirectory(this.root);
-    // Cache the index only when the log grew by exactly this line on the same
-    // file. After a rotation the live file is brand new, so the previous stat
-    // is meaningless and the next append rebuilds from the archives instead.
+    // Advance the cursor only after the commit point and only on this inode.
     const offset = before?.size || 0;
     const expectedSize = offset + Buffer.byteLength(line);
-    if (!rotated && after.size === expectedSize && (!before || (before.dev === after.dev && before.ino === after.ino))) {
-      index.ids.add(event.event_id);
-      if (typeof event.idempotency_key === 'string' && !index.keys.has(event.idempotency_key)) {
-        index.keys.set(event.idempotency_key, { file, offset });
+    if (after.size === expectedSize && (!before || sameFile(before, after))) {
+      const ids = live?.ids || new Set(), keys = live?.keys || new Map();
+      const hash = live?.hash || crypto.createHash('sha256');
+      ids.add(event.event_id);
+      if (typeof event.idempotency_key === 'string' && !keys.has(event.idempotency_key)) {
+        keys.set(event.idempotency_key, offset + separator.length);
       }
-      this.#indexes.set(file, { ids: index.ids, keys: index.keys, stat: after, partial: false });
+      state.live = { ids, keys, stat: after, hash: hash.update(line), end: after.size, partial: false, terminated: true };
     }
     return structuredClone(event);
+  }
+
+  /** Build derived indexes for closed segments, or verify them without writes. */
+  maintainArchiveIndexes({ workspaceId, check = false } = {}) {
+    if (workspaceId !== undefined) this.#file(workspaceId);
+    let archives;
+    if (workspaceId !== undefined) archives = this.#archives(workspaceId);
+    else {
+      let names;
+      try { names = fs.readdirSync(this.root); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; names = []; }
+      archives = names
+        .filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.\d+\.jsonl$/.test(name))
+        .map((name) => path.join(this.root, name));
+    }
+    const report = { archives: 0, bytes: 0, current: true, rebuilt: 0 };
+    for (const file of archives) {
+      const stat = logStat(file);
+      if (!stat) continue;
+      report.archives++;
+      report.bytes += stat.size;
+      const index = readArchiveIndex(file, stat);
+      if (check) {
+        if (!index || hashArchive(file, stat) !== index.digest) report.current = false;
+      } else if (!index) {
+        publishArchiveIndex(file, loadIndex(file, stat), stat);
+        report.rebuilt++;
+      }
+    }
+    return report;
   }
   async *replay(options = {}) {
     // Replay order is archives-then-live, oldest first. A plain alphabetical
