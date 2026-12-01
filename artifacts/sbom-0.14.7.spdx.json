@@ -5,7 +5,7 @@
   "name": "@gregiteen/ssss-cli-0.14.7",
   "documentNamespace": "https://github.com/gregiteen/ssss/sbom/0.14.7",
   "creationInfo": {
-    "created": "2026-12-01T19:54:30.086Z",
+    "created": "2026-12-01T19:56:14.136Z",
     "creators": [
       "Tool: ssss-generate-sbom"
     ]
@@ -340,7 +340,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "72485cc70cccc8a3686cd802f262e99fae49fc9008956af5a914615aa225fc01"
+          "checksumValue": "d3f5b232aab3ed625a017d6fee18c5b758cd770847feabe8fc4e84c35e0563bf"
         }
       ]
     },
@@ -529,7 +529,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "b00e64b4b232fb0520b85686f842c1112e85b9d36cd47ce9de229e76805e6f47"
+          "checksumValue": "012fc80ca6bc5862fb9e5efe4a0025bf6049b16922165bb06febfa362762ff9c"
         }
       ]
     },

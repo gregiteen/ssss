@@ -187,15 +187,16 @@ async function checkFileLocks(root, principal, check) {
   const store = new JsonlEventStore(root, { lock: { timeoutMs: 500, staleMs: 60_000 } });
 
   holder({ pid: process.pid });
+  const past = new Date(Date.now() - 120_000);
+  fs.utimesSync(lock, past, past);
   const started = Date.now();
-  check('file locks make a writer wait for a live holder and then time out',
+  check('file locks wait for a live holder past the stale threshold and then time out',
     await rejects(store.append(make('lock-live')), /Timed out waiting for lock/) && Date.now() - started >= 450 && fs.existsSync(lock));
   const exited = spawnSync(process.execPath, ['-e', '']).pid;
   holder({ pid: exited });
   await store.append(make('lock-dead'));
   check('file locks break a lock whose holder process has exited', !fs.existsSync(lock));
   holder({ pid: process.pid, host: 'another-host' });
-  const past = new Date(Date.now() - 120_000);
   fs.utimesSync(lock, past, past);
   await new JsonlEventStore(root, { lock: { timeoutMs: 500, staleMs: 30_000 } }).append(make('lock-stale'));
   check('file locks break a lock older than the stale threshold', !fs.existsSync(lock));

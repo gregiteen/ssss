@@ -214,6 +214,9 @@ async function verifyLocks(vault) {
   const archive = path.join(root, 'workspace.0001.jsonl');
   const archived = line(event('archived'));
   fs.writeFileSync(archive, archived);
+  const reader = new JsonlEventStore(root, { createRoot: false });
+  assert.deepEqual(await reader.findByIdempotencyKey('workspace', 'archived'), event('archived'));
+  assert.equal(fs.existsSync(`${archive}.index.json`), false, 'A read-only lookup wrote an index');
   maintenance(vault);
   // Force maintenance to encounter a closed archive while a writer holds the
   // real event lock and is paused at its live-log fsync.
