@@ -205,6 +205,7 @@ async function verifyLocks(vault) {
   // real event lock and is paused at its live-log fsync.
   const first = child(root, 'slow', 'first');
   await waitFor(path.join(root, 'held'));
+  const syncHeartbeat = fs.statSync(lock).mtimeMs;
   fs.rmSync(`${archive}.index.json`);
   assert.deepEqual(maintenance(vault), { archives: 1, bytes: Buffer.byteLength(archived), current: true, rebuilt: 1 });
   assert.equal(fs.readFileSync(archive, 'utf8'), archived);
@@ -216,6 +217,7 @@ async function verifyLocks(vault) {
     message: new RegExp(`holder PID ${first.pid}, age [0-9]+(?:\\.[0-9]+)? ms`),
   });
   assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).pid, first.pid);
+  assert.ok(fs.statSync(lock).mtimeMs > syncHeartbeat, 'The heartbeat stopped during the synchronous commit');
   fs.writeFileSync(path.join(root, 'release'), '');
   for (const writer of [first, second]) assert.deepEqual(await writer.done, { code: 0, signal: null });
   assert.equal(fs.readFileSync(path.join(root, 'workspace.jsonl'), 'utf8'), line(event('first')) + line(event('second')));

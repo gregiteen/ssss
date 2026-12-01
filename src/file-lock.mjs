@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 
 const NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const CREATE_EXCLUSIVE = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW;
@@ -17,6 +18,21 @@ if (process.platform === 'linux') {
 }
 const HOST_ID = crypto.createHash('sha256').update(scope).digest('hex').slice(0, 16);
 let ownStart;
+let heartbeatWorker;
+
+function heartbeatFor(file, token, staleMs) {
+  if (!heartbeatWorker) {
+    try {
+      heartbeatWorker = new Worker(new URL('./file-lock-heartbeat.mjs', import.meta.url), { execArgv: [] });
+      heartbeatWorker.on('error', () => { heartbeatWorker = null; });
+      heartbeatWorker.unref();
+    } catch { return () => {}; /* Local liveness checks still protect the holder. */ }
+  }
+  const worker = heartbeatWorker;
+  const interval = Math.max(1, Math.min(10_000, Math.floor(staleMs / 3)));
+  worker.postMessage({ file, token, interval });
+  return () => worker.postMessage({ token });
+}
 
 export const FILE_LOCK_DEFAULTS = Object.freeze({ timeoutMs: 40_000, staleMs: 30_000 });
 
@@ -200,15 +216,12 @@ export async function withFileLock(lockPath, fn, options = {}) {
     if (owned) abandon(owned);
     throw error;
   }
-  const heartbeat = setInterval(() => {
-    const now = Date.now() / 1000;
-    try { fs.futimesSync(owned.fd, now, now); }
-    catch { /* Same-host liveness still protects a holder during an I/O failure. */ }
-  }, Math.max(1, Math.min(10_000, Math.floor(staleMs / 3))));
-  heartbeat.unref();
+  let stopHeartbeat;
+  try { stopHeartbeat = heartbeatFor(lockPath, owned.holder.token, staleMs); }
+  catch (error) { release(lockPath, owned); throw error; }
   try { return await fn(); }
   finally {
-    clearInterval(heartbeat);
-    release(lockPath, owned);
+    try { stopHeartbeat(); }
+    finally { release(lockPath, owned); }
   }
 }
