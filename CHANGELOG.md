@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.7] - 2026-12-01
 ### Fixed
 
 - File-backed event writers load indexes for closed archives and read only newly
