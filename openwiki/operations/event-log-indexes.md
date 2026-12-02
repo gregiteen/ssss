@@ -19,9 +19,13 @@ Since 0.14.7 the writer publishes a sidecar when it closes a segment. Archives
 created by an earlier release have no sidecar. An operator can backfill them once,
 before a cold writer needs those archives, with `ssss events index`. The command
 can run while writers are active. The 0.14.7 CHANGELOG entry recommends the
-backfill (`CHANGELOG.md:10`), but it is not required for correctness. A writer that
-finds a missing or invalid sidecar rebuilds it and publishes the repair itself
-(`#syncArchives` with write enabled, `src/events.mjs:339`).
+backfill (`CHANGELOG.md:28`), but it is not required for correctness. A writer that
+finds a missing or invalid sidecar repairs it on its next append
+(`#syncArchives` with write enabled, `src/events.mjs:359`). A warm writer reuses
+its cached index for an unchanged archive, so it restores only the sidecar
+(`src/events.mjs:372`). A writer without a usable cache reads the archive and
+publishes the rebuilt sidecar (`src/events.mjs:380`). The 0.14.8 release notes say a warm writer repairs
+missing or corrupt sidecars on its next append (`CHANGELOG.md:13`).
 
 ## Command
 
@@ -43,13 +47,19 @@ Any other flag, a flag without a value, or a positional argument other than
 `index` and `<vault>` is refused with `Invalid option` or `Expected events index
 <vault>.` The command reports errors through `die` (`scripts/lib/cli.mjs`).
 
-Without `--workspace`, the command takes every file named
-`<workspace>.<digits>.jsonl` in the event directory. Live logs are not listed.
+Without `--workspace`, the command considers every file named
+`<workspace>.<digits>.jsonl` in the event directory. A file counts as an archive
+only when its first non-empty record has a `workspace_id` equal to the owning
+workspace (`belongsToArchive`, `src/events.mjs:237`). Empty files and files whose
+records belong to another workspace are skipped and not counted. Since 0.14.8, a
+live log of a numbered workspace ID such as `team.2026.jsonl` is therefore not
+treated as an archive of `team` (`CHANGELOG.md:15`). With `--workspace`, the same
+check applies to that workspace's files.
 
 ## Output
 
 The command prints one JSON line on stdout (`scripts/cmd-events.mjs:32`,
-`src/events.mjs:464`):
+`src/events.mjs:500`):
 
 | Field | Meaning |
 |---|---|
@@ -63,7 +73,7 @@ When `current` is `false` the process sets exit status `1`
 
 ## What a run does
 
-`maintainArchiveIndexes` (`src/events.mjs:464`) works on each segment in turn:
+`maintainArchiveIndexes` (`src/events.mjs:500`) works on each segment in turn:
 
 1. Reads the existing sidecar, and checks its checksum and the segment's
    fingerprint (device, inode, size, mtime and ctime).

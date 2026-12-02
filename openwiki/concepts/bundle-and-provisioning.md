@@ -60,7 +60,7 @@ A bundle is plain JSON with two required top-level members — `manifest` and
     "file_count": 14,
     "provenance": {
       "content_hash": "sha256:…",                   // over the canonical file serialization
-      "exporter": "@gregiteen/ssss-cli@0.14.7"
+      "exporter": "@gregiteen/ssss-cli@0.14.8"
     }
   },
   "files": [ { "path": "assistants/concierge.md", "content": "---\n…" }, ... ]

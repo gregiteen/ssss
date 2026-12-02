@@ -60,7 +60,7 @@ page.
 | **Total Recall brain / IDE** | The operational surface that runs the repo as a Total Recall brain: IDE instruction injection, durable memory, skills, and credentials. | The Total Recall CLI + plugins. |
 
 The SSSS layer declares zero runtime dependencies and includes the front matter parser, registry-driven validator, and kernel.
-See `package.json:94` and `src/validator.mjs:68`.
+See `package.json:93` and `src/validator.mjs:68`.
 
 ## Layered architecture
 
@@ -148,7 +148,10 @@ reference implementation in `src/`:
 - **Event store** (`src/events.mjs`) — `MemoryEventStore` and `JsonlEventStore`
   for the append-only, idempotency-key-indexed event log. The filesystem VFS
   and event store support `createRoot: false` for opening missing roots in
-  preview mode. See `src/vfs.mjs:90` and `src/events.mjs:171`.
+  preview mode. Each append takes a per-workspace lock file, and closed archive
+  segments carry verified index sidecars; see
+  [Event log indexes](operations/event-log-indexes.md). See `src/vfs.mjs:90` and
+  `src/events.mjs:278`.
 - **Idempotency store** (`src/idempotency.mjs`) — a cache of full responses in
   front of the event log; `FileIdempotencyStore` retains entries 24h by default.
 - **Lease store** (`src/leases.mjs`) — optimistic concurrency leases (§7).
