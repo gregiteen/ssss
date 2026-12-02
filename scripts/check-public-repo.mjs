@@ -24,7 +24,7 @@ const names = listFile
 const named = names.length ? new RegExp(names.join('|'), 'i') : null;
 const personalPath = /\/(Users|home)\/[a-z][a-z0-9_-]+\//;
 
-const internal = /^(docs\/projects\/|\.agent\/|\.agents\/|\.cursor\/|\.hermes\/|scratch\/|(HANDOFF|MEMORY|AGENTS|CLAUDE|GEMINI)\.md$|\.cursorrules$)/;
+const internal = /^(docs\/projects(?:\/|$)|\.agent\/|\.agents\/|\.cursor\/|\.hermes\/|scratch\/|(HANDOFF|MEMORY|AGENTS|CLAUDE|GEMINI)\.md$|\.cursorrules$)/;
 
 const problems = [];
 for (const file of files) {

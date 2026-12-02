@@ -121,7 +121,7 @@ export function createEngine(options = {}) {
       const open = { createRoot: !dryRun };
       kernels.set(key, createKernel({
         vfs: new FileSystemVfs(vaultRoot, open),
-        eventStore: new JsonlEventStore(eventRoot, open),
+        eventStore: new JsonlEventStore(eventRoot, { ...open, signing: options.eventSigning }),
         leaseStore: legacyLease,
         validator,
       }));

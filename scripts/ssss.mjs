@@ -43,7 +43,7 @@ Authoring, wire protocol & conformance:
   registry <verb>       Compose, lock, or verify an effective registry.
   schema <verb>         Output or export canonical JSON Schemas (core, bundle).
   adapter conformance   Run machine-readable adapter contract suites.
-  events index <vault>  Build or check closed event-log indexes.
+  events <verify|root|index> <vault>  Verify chains, compute a Merkle root, or maintain indexes.
   migrate 0.8-to-0.9    Diagnose and plan a non-destructive 0.9 migration.
   autolink [dir]        Generate OKF wiki links across a vault.
   semantic <vault>      Build/query a deterministic semantic projection (§11.9).

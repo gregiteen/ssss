@@ -12,7 +12,7 @@ import { withFileLock } from '../src/file-lock.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const cli = fileURLToPath(new URL('./ssss.mjs', import.meta.url));
-const event = (id, key = id) => ({ workspace_id: 'workspace', event_id: id, idempotency_key: key });
+const event = (id, key = id) => ({ schema_version: 1, workspace_id: 'workspace', event_id: id, idempotency_key: key });
 const line = (value) => `${JSON.stringify(value)}\n`;
 const options = { maxBytes: 0, lock: { staleMs: 80, timeoutMs: 6000 } };
 const children = new Set();
@@ -152,8 +152,7 @@ async function verifyFileReads(vault, baselineModule) {
   assert.equal((await store.findByIdempotencyKey('workspace', 'shared')).event_id, 'archive-1-0');
   await assert.rejects(store.append(event('archive-25-0')), /Duplicate event_id/);
   const other = new JsonlEventStore(root, options);
-  const foreign = event('foreign');
-  await other.append(foreign);
+  const foreign = await other.append(event('foreign'));
   const warm = await measure(root, () => store.append(event('warm')));
   assert.deepEqual(warm, { logs: 1, indexes: 0, total: 1, logBytes: Buffer.byteLength(line(foreign)) });
 
@@ -161,8 +160,9 @@ async function verifyFileReads(vault, baselineModule) {
   fs.mkdirSync(empty);
   const noHistory = new JsonlEventStore(empty, options);
   await noHistory.append(event('first'));
-  await new JsonlEventStore(empty, options).append(foreign);
-  assert.deepEqual(await measure(empty, () => noHistory.append(event('warm'))), warm,
+  const shortForeign = await new JsonlEventStore(empty, options).append(event('foreign'));
+  assert.deepEqual(await measure(empty, () => noHistory.append(event('warm'))),
+    { ...warm, logBytes: Buffer.byteLength(line(shortForeign)) },
     'Warm writer read volume changed with archive count');
 
   let before;
@@ -238,7 +238,10 @@ async function verifyLocks(vault) {
   assert.ok(fs.statSync(lock).mtimeMs > syncHeartbeat, 'The heartbeat stopped during the synchronous commit');
   fs.writeFileSync(path.join(root, 'release'), '');
   for (const writer of [first, second]) assert.deepEqual(await writer.done, { code: 0, signal: null });
-  assert.equal(fs.readFileSync(path.join(root, 'workspace.jsonl'), 'utf8'), line(event('first')) + line(event('second')));
+  const live = path.join(root, 'workspace.jsonl');
+  const committed = fs.readFileSync(live, 'utf8');
+  assert.deepEqual(committed.trim().split('\n').map((text) => JSON.parse(text).event_id), ['first', 'second']);
+  assert.equal((await reader.verify({ workspaceId: 'workspace' })).ok, true);
 
   await withFileLock(lock, async () => {
     const acquired = fs.statSync(lock).mtimeMs;
@@ -254,7 +257,7 @@ async function verifyLocks(vault) {
   const racers = ['four', 'five', 'six'];
   const recovered = racers.map((id) => child(root, 'write', id));
   await waitFor(lock, false);
-  assert.equal(fs.readFileSync(path.join(root, 'workspace.jsonl'), 'utf8'), line(event('first')) + line(event('second')),
+  assert.equal(fs.readFileSync(live, 'utf8'), committed,
     'A replacement writer entered while a stale reclaim was in progress');
   fs.writeFileSync(path.join(root, 'release-reap'), '');
   assert.deepEqual(await reaper.done, { code: 0, signal: null });

@@ -449,7 +449,9 @@ export function createKernel(options = {}) {
           resource_status: prepared ? 'prepared' : null,
           payload: envelope.type === 'event' && envelope.content ? JSON.parse(envelope.content) : null,
         }, { clock });
-        await eventStore.append(event);
+        // Older adapters do not have to return a record.
+        const stored = await eventStore.append(event);
+        if (stored?.event_id === event.event_id && typeof stored.timestamp === 'string') event = stored;
         committedEvent = event;
         return { event };
       } catch (error) {

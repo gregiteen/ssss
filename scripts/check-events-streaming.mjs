@@ -26,11 +26,11 @@ try {
   const store = new JsonlEventStore(root);
   await assert.rejects(store.append(events[0]), /Duplicate event_id/);
   const third = make(3);
-  await store.append(third);
+  const committed = await store.append(third);
   const replayed = [];
   for await (const entry of store.replay({ workspaceId: 'acme', cursor: 1 })) replayed.push(entry);
   assert.deepEqual(replayed.map(entry => entry.cursor), [2, 3]);
-  assert.deepEqual(replayed.map(entry => entry.event), [events[1], third]);
+  assert.deepEqual(replayed.map(entry => entry.event), [events[1], committed]);
   await assert.rejects(new JsonlEventStore(root).append(third), /Duplicate event_id/);
   fs.appendFileSync(file, '{invalid JSON}\n');
   await assert.rejects(new JsonlEventStore(root).append(make(4)), SyntaxError);
@@ -44,6 +44,7 @@ try {
     const store = new JsonlEventStore(rotateRoot, { maxBytes: cap });
     const total = 40;
     const expected = [];
+    let largestLine = 0;
     for (let i = 0; i < total; i++) {
       const event = createCanonicalEvent({
         workspace_id: 'default', action: 'event', subject: `subject-${i}`,
@@ -51,12 +52,15 @@ try {
         idempotency_key: `key-${i}`, payload: { filler: 'b'.repeat(400) }
       });
       expected.push(event.event_id);
-      await store.append(event);
+      const stored = await store.append(event);
+      largestLine = Math.max(largestLine, Buffer.byteLength(JSON.stringify(stored)) + 1);
     }
-    const live = path.join(rotateRoot, 'default.jsonl');
-    assert.ok(fs.statSync(live).size <= cap, 'Live log exceeded the rotation cap');
     const segments = fs.readdirSync(rotateRoot).filter(name => /^default\.\d+\.jsonl$/.test(name));
     assert.ok(segments.length > 0, 'Expected the log to rotate at least once');
+    for (const name of ['default.jsonl', ...segments]) {
+      assert.ok(fs.statSync(path.join(rotateRoot, name)).size <= cap + largestLine,
+        'Event segment exceeded the cap by more than one record');
+    }
 
     const replayed = [];
     for await (const entry of store.replay({ workspaceId: 'default' })) replayed.push(entry.event.event_id);
