@@ -106,6 +106,20 @@ test('host signs events through the engine and verification resolves public keys
   assert.equal(verified.status, 0, verified.stderr);
   assert.equal(JSON.parse(verified.stdout).signatures_verified, 1);
 
+  // Rebuild a valid hash-only chain from the same event after removing its signature.
+  const { seq, prev_hash, event_hash, signature, ...draft } = record;
+  const unsigned = new MemoryEventStore();
+  await unsigned.append(draft);
+  const [unsignedRecord] = await replay(unsigned, { workspaceId: 'signed' });
+  fs.writeFileSync(path.join(logs, 'signed.jsonl'), line(unsignedRecord));
+  assert.equal((await store.verify({ workspaceId: 'signed' })).ok, true);
+  const keyed = command(root, 'verify', '--workspace', 'signed', '--public-key', `node-key=${pem}`);
+  assert.equal(keyed.status, 1);
+  assert.equal(JSON.parse(keyed.stdout).first_break.code, 'signature_required');
+  const keyedRoot = command(root, 'root', '--workspace', 'signed', '--from', '1', '--to', '1', '--public-key', `node-key=${pem}`);
+  assert.equal(keyedRoot.status, 1);
+  assert.equal(JSON.parse(keyedRoot.stdout).first_break.code, 'signature_required');
+
   const memory = new MemoryEventStore({ signing });
   await memory.append(event('memory-signature'));
   assert.equal((await memory.verify({ resolveKey: () => publicKey })).signatures_verified, 1);

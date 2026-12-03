@@ -15,7 +15,7 @@ export async function run(argv) {
         ['--workspace <id>', 'Select a workspace. Root defaults to default. Other commands cover the vault.'],
         ['--event-log-dir <dir>', 'Use a custom event directory. The default is <vault>/.events.'],
         ['--from <bound> --to <bound>', 'Root only. Use ISO time bounds [from, to) or inclusive sequence numbers.'],
-        ['--public-key <id>=<PEM file>', 'Verify signatures with this Ed25519 public key. Repeat for multiple keys.'],
+        ['--public-key <id>=<PEM file>', 'Require valid signatures on v2 events. Repeat to supply multiple Ed25519 public keys.'],
       ],
       examples: [
         'ssss events verify ./vault --workspace default',

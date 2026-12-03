@@ -1409,9 +1409,13 @@ default the scan covers all workspaces in sorted ID order and checks each
 chain independently. Both reference stores expose `verify({ workspaceId,
 resolveKey })`. A host may resolve an Ed25519 public `KeyObject` with
 `resolveKey(keyId, workspaceId)`. The CLI accepts repeated
-`--public-key <key-id>=<public-pem-file>` bindings. When keys are supplied,
-every signature encountered must verify with a supplied key. The report
-includes both the signed record count and the verified signature count.
+`--public-key <key-id>=<public-pem-file>` bindings. With a resolver or CLI
+public keys, every version 2 record must contain a signature that verifies
+with its public key. An unsigned version 2 record fails with
+`signature_required`. A leading version 1 prefix remains readable. Without
+keys, verification checks the chain and the shape of any signature present.
+The report includes both the signed record count and the verified signature
+count.
 
 `ssss events root <vault> --from <bound> --to <bound>` verifies the selected
 workspace from its start, then reports a Merkle root and leaf count. It uses

@@ -173,6 +173,8 @@ export async function inspectEventChain(records, { resolveKey, range } = {}) {
         if (error) return broken(error);
         totals.signed++;
         if (resolveKey) totals.signatures_verified++;
+      } else if (resolveKey) {
+        return broken('signature_required');
       }
       if (range?.time && !Number.isFinite(parseTime(event.timestamp))) return broken('invalid_timestamp');
       if (range?.includes(event)) {
