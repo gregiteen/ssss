@@ -9,21 +9,21 @@ tags: [ssss, quickstart, cli]
 
 SSSS defines typed Markdown documents with YAML front matter, an Operation
 Contract for vault mutations, and a portable `.ucw` bundle format. The
-reference package at this revision is `@gregiteen/ssss-cli` **0.14.7** and
+reference package at this revision is `@gregiteen/ssss-cli` **0.14.8** and
 requires Node.js 18 or newer. `ssss version` reads the package's `VERSION`
 file. See `VERSION:1`, `package.json:3`, and `scripts/ssss.mjs:19`.
 
 ## Install and scaffold
 
 ```bash
-npm install -g @gregiteen/ssss-cli@0.14.7
+npm install -g @gregiteen/ssss-cli@0.14.8
 ssss version
 ssss new my-app --install
 ```
 
 `ssss new` creates a starter `vault/`, a project `package.json`, and
 `node --test` conformance tests. The scaffold pins its SSSS dependency to
-the Git tag for the running CLI version (`v0.14.7` here). Use
+the Git tag for the running CLI version (`v0.14.8` at this revision). Use
 `--ref <git-ref>` to override it or `--extension <name>` to add an extension
 registry. `--install` runs `npm install` followed by `npm test`. With
 `--with-total-recall`, the scaffold also adds the Total Recall dependency

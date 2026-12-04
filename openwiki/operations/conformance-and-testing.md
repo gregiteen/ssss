@@ -28,6 +28,14 @@ event streaming, event indexes (`scripts/check-event-indexes.mjs`), front matter
 commit durability, and public repository contents. See `package.json:67`.
 Event index maintenance is described in [Event log indexes](event-log-indexes.md).
 
+The kernel and adapter checks in `scripts/conformance-09.mjs` include file-lock
+and event-store index checks. The `checkFileLocks` function
+expects a live holder that is older than the stale threshold to make a writer
+time out, while a holder whose process has exited, or a lock older than
+`staleMs`, is broken. The `checkJsonlEventStoreIndex` function expects a warm
+reader to index only the bytes appended by another writer (the live tail),
+not the whole log.
+
 ## Reference bundle round-trip
 
 The engine suite validates, provisions, and imports

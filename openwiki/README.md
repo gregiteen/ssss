@@ -55,7 +55,7 @@ defines, at a high level:
   package a vault, then `export → provision → import → upgrade` it into a fresh
   environment, deterministically and idempotently.
 
-The reference package is **0.14.7** and declares zero runtime dependencies.
+The reference package is **0.14.8** and declares zero runtime dependencies (`package.json:93`).
 It provides a registry-driven validator and the shared mutation kernel.
 See `package.json:2`, `src/validator.mjs:1`, and `src/kernel.mjs:87`.
 

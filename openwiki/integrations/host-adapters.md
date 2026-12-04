@@ -145,13 +145,13 @@ The event store is an append-only log of canonical immutable events
 The reference file implementation stores one JSONL log per workspace at
 `<root>/<workspace_id>.jsonl`, created mode `0600`.
 
-**Append path** (`append` → `withFileLock('<file>.lock', …)`, `src/events.mjs:422`):
+**Append path** (`append` → `withFileLock('<file>.lock', …)`, `src/events.mjs:458`):
 under the lock, load the duplicate index in writer mode, check the `event_id`,
 rotate if oversized, append the line with `O_APPEND`, `fsync` the fd, and (for a
 fresh log) `fsyncDirectory` the root. The append is the commit point: it is on
 disk before success is reported. The writer advances its cached live cursor only
 when the file grew by exactly this line on the same inode (`#appendLocked`,
-`src/events.mjs:426`). Otherwise the next append re-reads the live log.
+`src/events.mjs:462`). Otherwise the next append re-reads the live log.
 
 **Duplicate index** (`#index`, `#syncArchives`, `loadIndex`): the store keeps, per
 workspace, a set of `event_id`s and a map of first-occurrence idempotency-key
@@ -173,11 +173,16 @@ records the segment's fingerprint (`dev`, `ino`, `size`, `mtimeMs`, `ctimeMs`),
 the SHA-256 digest of the segment bytes, its `event_id`s, and its idempotency-key
 offsets. A sidecar is used only when its checksum and fingerprint match the
 segment; otherwise the segment is scanned again. A writer publishes a repaired
-or missing sidecar (temp file, `fsync`, rename, directory `fsync`). A reader
-keeps the rebuilt index in memory and writes nothing. Sidecars are never the
+or missing sidecar (temp file, `fsync`, rename, directory `fsync`). A warm writer
+whose cached index still describes an archive restores a missing or externally
+changed sidecar from that cache on its next append, without rescanning the
+archive (`src/events.mjs:372`). A writer with no usable cache rebuilds the index
+from the archive (`src/events.mjs:380`). The 0.14.8 release notes describe this
+warm-writer repair (`CHANGELOG.md:13`). A reader keeps the rebuilt index in memory
+and writes nothing. Sidecars are never the
 source of truth: deleting one only costs a rescan.
 
-**Rotation** (`#rotate`, `src/events.mjs:306`): when a live log exceeds `maxBytes`
+**Rotation** (`#rotate`, `src/events.mjs:326`): when a live log exceeds `maxBytes`
 (default 32 MiB, `SSSS_EVENT_MAX_BYTES`; `0` disables), it is **renamed**—never
 rewritten or truncated—to `<workspace>.<seq>.jsonl` (zero-padded sequence
 continuing from the highest existing archive, so a manually removed segment
@@ -187,10 +192,14 @@ the sidecar for the closed segment and merges its entries into the cached index,
 so the next live log starts empty without a rescan. If the rename fails, the
 oversized log is left in place and the next append retries.
 
-**Maintenance** (`maintainArchiveIndexes`, `src/events.mjs:464`): builds or verifies
+**Maintenance** (`maintainArchiveIndexes`, `src/events.mjs:500`): builds or verifies
 the sidecars for closed segments without taking the append lock. It hashes each
-segment and compares the digest with its sidecar. The command-line front end is
-documented in [Event log indexes](../operations/event-log-indexes.md).
+segment and compares the digest with its sidecar. A file named
+`<workspace>.<digits>.jsonl` counts as an archive only when its first record's
+`workspace_id` equals the owning workspace (`belongsToArchive`,
+`src/events.mjs:237`), so a live log of a numbered workspace such as `team.2026`
+is not treated as an archive of `team`. The command-line front end is documented
+in [Event log indexes](../operations/event-log-indexes.md).
 
 **Replay order** is archives-then-live, oldest archive first. A plain
 alphabetical sort is avoided because `default.0001.jsonl` would sort before
@@ -397,7 +406,10 @@ file, so at most one racer wins:
   replacement holder's lock is never refreshed under the old token. The worker
   runs while the owner's JavaScript thread is blocked in synchronous I/O. The
   owner posts the stop message before it releases the lock. A refresh already in
-  flight can still touch the inode it verified, which is the owner's own lock.
+  flight can still touch the inode it verified, which is the owner's own lock. If the heartbeat worker cannot
+be created, the lock is still taken and local liveness checks still protect the
+holder (`heartbeatFor`, `src/file-lock.mjs:23`). If the worker reports an error,
+it is discarded, and the next lock acquisition in the process starts a new one.
 - **Reap (`mayReap`, `src/file-lock.mjs:96`):**
   - A holder on the same host, with a matching `scope` and a valid PID, is reaped
     when it is marked `abandoned: true` or its PID no longer exists
