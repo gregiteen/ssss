@@ -4,6 +4,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { withFileLock } from './file-lock.mjs';
 import { fsyncDirectory, resolveStorageRoot, writeFileSyncDurable } from './durable-fs.mjs';
+import {
+  assertEventWorkspace, eventDraft, eventLink, eventRange, eventSigner,
+  hashPattern, inspectEventChain, invalidTail, sealEvent, sha256,
+} from './event-chain.mjs';
 
 // UUIDv5 namespace for event ids derived from idempotency keys.
 const IDEMPOTENT_EVENT_NAMESPACE = Buffer.from('6f1c2d9e4b7a4e0c9f35a1d8c3b2e7f4', 'hex');
@@ -21,6 +25,7 @@ export function idempotentEventId(workspaceId, idempotencyKey) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** Build the base record. The event store assigns version 2 chain fields at commit. */
 export function createCanonicalEvent(input, options = {}) {
   const required = ['workspace_id', 'action', 'subject', 'operation_id', 'idempotency_key'];
   for (const field of required) if (typeof input?.[field] !== 'string' || !input[field]) throw new Error(`Event ${field} is required.`);
@@ -55,14 +60,21 @@ export class MemoryEventStore {
   #events = [];
   #ids = new Set();
   #keys = new Map();
+  #tails = new Map();
+  #sign;
+  constructor({ signing } = {}) { this.#sign = eventSigner(signing); }
   async append(event) {
+    event = eventDraft(event);
     if (this.#ids.has(event.event_id)) throw new Error(`Duplicate event_id '${event.event_id}'.`);
-    const frozen = structuredClone(event);
+    const frozen = sealEvent(event, this.#tails.get(event.workspace_id), this.#sign);
+    const tail = eventLink(frozen);
+    const result = structuredClone(frozen);
     this.#events.push(frozen);
     this.#ids.add(frozen.event_id);
+    this.#tails.set(frozen.workspace_id, tail);
     const id = keyId(frozen.workspace_id, frozen.idempotency_key);
     if (!this.#keys.has(id)) this.#keys.set(id, frozen);
-    return structuredClone(frozen);
+    return result;
   }
   /** The first event committed under (workspace, key), or null (spec §6.4). */
   async findByIdempotencyKey(workspaceId, idempotencyKey) {
@@ -70,11 +82,20 @@ export class MemoryEventStore {
     return event ? structuredClone(event) : null;
   }
   async *replay(options = {}) {
-    for (let index = options.cursor || 0; index < this.#events.length; index++) {
+    const length = this.#events.length;
+    for (let index = options.cursor || 0; index < length; index++) {
       const event = this.#events[index];
       if (options.workspaceId && event.workspace_id !== options.workspaceId) continue;
       yield { cursor: index + 1, event: structuredClone(event) };
     }
+  }
+  verify({ workspaceId, resolveKey } = {}) {
+    if (workspaceId !== undefined) assertEventWorkspace(workspaceId);
+    return inspectEventChain(this.replay({ workspaceId }), { resolveKey });
+  }
+  merkleRoot({ workspaceId = 'default', from, to, resolveKey } = {}) {
+    assertEventWorkspace(workspaceId);
+    return inspectEventChain(this.replay({ workspaceId }), { resolveKey, range: eventRange(from, to) });
   }
   async size() { return this.#events.length; }
 }
@@ -97,9 +118,8 @@ function sameStat(a, b) {
 const sameFile = (a, b) => Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
 const fingerprint = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
 const archiveIndexPath = (file) => `${file}.index.json`;
-const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
-const hashPattern = /^[a-f0-9]{64}$/;
 const newline = Buffer.from('\n');
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 class LogChanged extends Error {}
 
 function logStat(file) {
@@ -135,10 +155,6 @@ function* logRecords(fd, size, start = 0) {
   if (pending.length) yield { offset: start, end: position, bytes: Buffer.concat(pending), complete: false };
 }
 
-function* logLines(fd, size) {
-  for (const record of logRecords(fd, size)) yield record.bytes.toString('utf8');
-}
-
 /** Read the unindexed suffix of a stable file or an append-only live snapshot. */
 function loadIndex(file, stat, cached, partialTail = false) {
   let fd;
@@ -153,6 +169,8 @@ function loadIndex(file, stat, cached, partialTail = false) {
     const hash = cached?.hash.copy() || crypto.createHash('sha256');
     let end = cached?.end || 0;
     let partial = false, terminated = true;
+    let workspaceId = cached?.workspaceId ?? null;
+    let tail = cached?.tail ?? null;
     for (const { offset, end: next, bytes, complete } of logRecords(fd, stat.size, end)) {
       if (!complete && partialTail) { partial = true; continue; }
       hash.update(bytes);
@@ -162,6 +180,13 @@ function loadIndex(file, stat, cached, partialTail = false) {
       const text = bytes.toString('utf8');
       if (text.trim()) {
         const event = JSON.parse(text);
+        if (workspaceId === null && typeof event.workspace_id === 'string') workspaceId = event.workspace_id;
+        if (tail?.seq !== null) {
+          const link = eventLink(event);
+          tail = (link.seq > 0 && !complete)
+            || (tail?.seq > 0 && (link.seq !== tail.seq + 1 || event.prev_hash !== tail.hash))
+            ? invalidTail : link;
+        }
         ids.add(event.event_id);
         if (typeof event.idempotency_key === 'string' && !keys.has(event.idempotency_key)) keys.set(event.idempotency_key, offset);
       }
@@ -171,7 +196,10 @@ function loadIndex(file, stat, cached, partialTail = false) {
       for (const id of ids) cached.ids.add(id);
       for (const [key, offset] of keys) if (!cached.keys.has(key)) cached.keys.set(key, offset);
     }
-    return { ids: cached?.ids || ids, keys: cached?.keys || keys, stat, hash, end, partial, terminated };
+    return {
+      ids: cached?.ids || ids, keys: cached?.keys || keys, stat, hash, end, partial, terminated, workspaceId,
+      tail,
+    };
   } finally { fs.closeSync(fd); }
 }
 
@@ -184,17 +212,25 @@ function readArchiveIndex(file, stat) {
     if (!sidecarStat.isFile()) return null;
     const { body, checksum } = JSON.parse(fs.readFileSync(fd, 'utf8'));
     if (typeof body !== 'string' || sha256(body) !== checksum) return null;
-    const { version, source, digest, ids, missingId, keys } = JSON.parse(body);
-    if (version !== 1 || JSON.stringify(source) !== JSON.stringify(fingerprint(stat)) || typeof digest !== 'string' || !hashPattern.test(digest)
+    const { version, source, digest, ids, missingId, keys, workspaceId, tail } = JSON.parse(body);
+    if (version !== 2 || JSON.stringify(source) !== JSON.stringify(fingerprint(stat)) || typeof digest !== 'string' || !hashPattern.test(digest)
+      || (workspaceId !== null && typeof workspaceId !== 'string') || !validTail(tail)
       || !Array.isArray(ids) || !Array.isArray(keys) || !keys.every((entry) =>
         Array.isArray(entry) && typeof entry[0] === 'string' && Number.isSafeInteger(entry[1]) && entry[1] >= 0 && entry[1] < stat.size)) return null;
     const uniqueIds = new Set(ids);
     if (missingId) uniqueIds.add(undefined);
-    return { ids: uniqueIds, keys: new Map(keys), digest, stat, sidecarStat };
+    return { ids: uniqueIds, keys: new Map(keys), digest, stat, sidecarStat, workspaceId, tail };
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof TypeError || ['ENOENT', 'ELOOP'].includes(error.code)) return null;
     throw error;
   } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function validTail(tail) {
+  if (tail === null) return true;
+  if (!tail || typeof tail !== 'object') return false;
+  if (tail.seq === null || tail.seq === 0) return tail.hash === null;
+  return Number.isSafeInteger(tail.seq) && tail.seq > 0 && typeof tail.hash === 'string' && hashPattern.test(tail.hash);
 }
 
 function publishArchiveIndex(file, part, stat) {
@@ -202,7 +238,7 @@ function publishArchiveIndex(file, part, stat) {
   const temp = `${index}.${crypto.randomUUID()}.tmp`;
   const digest = part.digest || part.hash.copy().digest('hex');
   const body = JSON.stringify({
-    version: 1, source: fingerprint(stat), digest,
+    version: 2, source: fingerprint(stat), digest, workspaceId: part.workspaceId, tail: part.tail,
     ids: [...part.ids].filter((id) => id !== undefined), missingId: part.ids.has(undefined), keys: [...part.keys],
   });
   try {
@@ -213,7 +249,10 @@ function publishArchiveIndex(file, part, stat) {
     fsyncDirectory(path.dirname(index));
     // The rename can change ctime. Cache the identity actually published.
     const published = fs.lstatSync(index);
-    return { ids: part.ids, keys: part.keys, digest, stat, sidecarStat: sameFile(sidecarStat, published) ? published : null };
+    return {
+      ids: part.ids, keys: part.keys, digest, stat, workspaceId: part.workspaceId, tail: part.tail,
+      sidecarStat: sameFile(sidecarStat, published) ? published : null,
+    };
   } finally { fs.rmSync(temp, { force: true }); }
 }
 
@@ -234,32 +273,33 @@ function hashArchive(file, stat) {
 }
 
 /** A numeric suffix can be a sequence number or part of a live workspace ID. */
-function belongsToArchive(file, stat, workspaceId) {
+function firstLogWorkspace(file, stat, ignoreMalformed = false) {
   let fd;
   try { fd = openLog(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NOFOLLOW); }
-  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
   try {
-    if (!sameFile(stat, fs.fstatSync(fd))) return false;
+    if (!sameFile(stat, fs.fstatSync(fd))) return undefined;
     for (const { bytes, complete } of logRecords(fd, stat.size)) {
       const text = bytes.toString('utf8');
       if (!text.trim()) continue;
-      try { return JSON.parse(text)?.workspace_id === workspaceId; }
+      try { return JSON.parse(text)?.workspace_id; }
       catch (error) {
-        if (!complete && error instanceof SyntaxError) return false;
+        if ((ignoreMalformed || !complete) && error instanceof SyntaxError) return undefined;
         throw error;
       }
     }
-    return false;
+    return undefined;
   } finally { fs.closeSync(fd); }
 }
 
 /** Parse the single log line that starts at `offset`, or null if it is gone. */
 function readEventAt(file, offset, expected) {
   let fd;
-  try { fd = openLog(file, fs.constants.O_RDONLY | NOFOLLOW); }
+  try { fd = openLog(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NOFOLLOW); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   try {
     const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error('Non-regular event logs are forbidden.');
     if (expected && !sameFile(expected, stat)) return null;
     const size = stat.size;
     const buffer = Buffer.alloc(16 * 1024), chunks = [];
@@ -278,7 +318,9 @@ function readEventAt(file, offset, expected) {
 export class JsonlEventStore {
   // Closed archives and the append-only live cursor are cached separately.
   #indexes = new Map();
+  #sign;
   constructor(root, options = {}) {
+    this.#sign = eventSigner(options.signing);
     this.root = resolveStorageRoot(root, options.createRoot !== false);
     this.lockOptions = options.lock || {};
     // Rotation cap in bytes per live log (SSSS_EVENT_MAX_BYTES, default 32 MiB,
@@ -289,7 +331,7 @@ export class JsonlEventStore {
     this.maxBytes = Number.isFinite(cap) && cap >= 0 ? cap : 32 * 1024 * 1024;
   }
   #file(workspaceId) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(workspaceId || '')) throw new Error('Unsafe event workspace_id.');
+    assertEventWorkspace(workspaceId);
     return path.join(this.root, `${workspaceId}.jsonl`);
   }
   /**
@@ -323,7 +365,7 @@ export class JsonlEventStore {
    * The live cursor already has the digest, IDs and key offsets for the new
    * archive. Publish them before appending to the next live log.
    */
-  #rotate(file, workspaceId, state) {
+  async #rotate(file, workspaceId, state) {
     if (this.maxBytes <= 0 || (state.live?.stat.size || 0) <= this.maxBytes) return;
     // Continue the sequence from the highest existing archive rather than the
     // count, so a gap (a manually removed segment) cannot cause a collision.
@@ -334,22 +376,21 @@ export class JsonlEventStore {
       if (m) seq = Math.max(seq, Number(m[1]) + 1);
     }
     const target = path.join(this.root, `${workspaceId}.${String(seq).padStart(4, '0')}.jsonl`);
-    if (fs.existsSync(target)) return;
-    try {
+    // A workspace can have the same name as the proposed archive. Take its
+    // writer lock before reserving the name. Locks always nest toward longer IDs.
+    await withFileLock(`${target}.lock`, () => {
+      if (logStat(target)) return;
       fs.renameSync(file, target);
-    } catch {
-      // Leave the oversized log in place rather than lose it; the next append
-      // retries. Growth stays bounded by the cap check on every append.
-      return;
-    }
-    const closed = state.live;
-    state.live = null;
-    const part = publishArchiveIndex(target, closed, logStat(target));
-    state.archives.set(target, part);
-    this.#mergeArchive(state, target, part);
+      const closed = state.live;
+      state.live = null;
+      const part = publishArchiveIndex(target, closed, logStat(target));
+      state.archives.set(target, part);
+      this.#mergeArchive(state, target, part);
+    }, this.lockOptions);
   }
 
   #mergeArchive(state, file, part) {
+    state.archiveTail = combineTails(state.archiveTail, part.tail);
     for (const id of part.ids) state.ids.add(id);
     for (const [key, offset] of part.keys) {
       if (!state.keys.has(key)) state.keys.set(key, { file, offset });
@@ -380,9 +421,11 @@ export class JsonlEventStore {
       let part = readArchiveIndex(archive, stat);
       if (!part) {
         part = sameSource ? previous : loadIndex(archive, stat);
+        if (part.workspaceId === path.basename(archive, '.jsonl')) continue;
         if (write) part = publishArchiveIndex(archive, part, stat);
         else part = { ...part, sidecarStat: null };
       }
+      if (part.workspaceId === path.basename(archive, '.jsonl')) continue;
       archives.set(archive, part);
     }
     // The usual rotation only extends the archive list. Reaggregate when a
@@ -393,6 +436,7 @@ export class JsonlEventStore {
     if (!prefix) {
       state.ids.clear();
       state.keys.clear();
+      state.archiveTail = null;
     }
     for (const [file, part] of entries.slice(prefix ? state.archives.size : 0)) this.#mergeArchive(state, file, part);
     state.archives = archives;
@@ -410,7 +454,7 @@ export class JsonlEventStore {
   #index(file, write) {
     const workspaceId = path.basename(file, '.jsonl');
     const cached = this.#indexes.get(file);
-    const state = cached || { archives: new Map(), ids: new Set(), keys: new Map(), live: null };
+    const state = cached || { archives: new Map(), ids: new Set(), keys: new Map(), live: null, archiveTail: null };
     const stat = logStat(file);
     const previous = state.live;
     if (!cached || !sameFile(previous?.stat, stat) || stat.size < previous.stat.size
@@ -456,15 +500,23 @@ export class JsonlEventStore {
     return null;
   }
   async append(event) {
+    event = eventDraft(event);
     const file = this.#file(event.workspace_id);
     return withFileLock(`${file}.lock`, () => this.#appendLocked(file, event), this.lockOptions);
   }
-  #appendLocked(file, event) {
+  async #appendLocked(file, event) {
     const state = this.#index(file, true);
+    if (state.live?.workspaceId && state.live.workspaceId !== event.workspace_id) {
+      throw new Error('Event workspace name collides with a rotated segment.');
+    }
     if (state.ids.has(event.event_id) || state.live?.ids.has(event.event_id)) throw new Error(`Duplicate event_id '${event.event_id}'.`);
+    const tail = combineTails(state.archiveTail, state.live?.tail);
+    if (tail?.seq === null) this.#indexes.delete(file);
+    event = sealEvent(event, tail, this.#sign);
+    const nextTail = eventLink(event);
     // Rotate before writing so the live log never exceeds the cap by more than
     // a single line. Safe under the append lock: no other writer is mid-append.
-    this.#rotate(file, event.workspace_id, state);
+    await this.#rotate(file, event.workspace_id, state);
     const live = state.live;
     const before = live?.stat;
     // A legacy log can end with a valid JSON record that has no separator.
@@ -491,9 +543,12 @@ export class JsonlEventStore {
       if (typeof event.idempotency_key === 'string' && !keys.has(event.idempotency_key)) {
         keys.set(event.idempotency_key, offset + separator.length);
       }
-      state.live = { ids, keys, stat: after, hash: hash.update(line), end: after.size, partial: false, terminated: true };
+      state.live = {
+        ids, keys, stat: after, hash: hash.update(line), end: after.size, partial: false, terminated: true,
+        workspaceId: event.workspace_id, tail: nextTail,
+      };
     }
-    return structuredClone(event);
+    return event;
   }
 
   /** Build derived indexes for closed segments, or verify them without writes. */
@@ -513,7 +568,7 @@ export class JsonlEventStore {
     for (const file of archives) {
       const stat = logStat(file);
       const owner = workspaceId ?? path.basename(file).replace(/\.\d+\.jsonl$/, '');
-      if (!stat || !belongsToArchive(file, stat, owner)) continue;
+      if (!stat || firstLogWorkspace(file, stat) !== owner) continue;
       report.archives++;
       report.bytes += stat.size;
       const index = readArchiveIndex(file, stat);
@@ -527,37 +582,104 @@ export class JsonlEventStore {
     }
     return report;
   }
-  async *replay(options = {}) {
-    // Replay order is archives-then-live, oldest first. A plain alphabetical
-    // sort would put `default.0001.jsonl` before `default.jsonl` (correct by
-    // accident) but break as soon as a workspace has a name that sorts after a
-    // digit, and live-first would replay new events before old ones.
-    const files = options.workspaceId
-      ? [...this.#archives(options.workspaceId), this.#file(options.workspaceId)]
-      : (() => {
-          let names;
-          try { names = fs.readdirSync(this.root); }
-          catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-          const workspaces = new Set();
-          for (const name of names) {
-            const m = /^([A-Za-z0-9][A-Za-z0-9._-]{0,127}?)(?:\.\d+)?\.jsonl$/.exec(name);
-            if (m) workspaces.add(m[1]);
-          }
-          return [...workspaces].sort().flatMap((w) => [...this.#archives(w), this.#file(w)]);
-        })();
-    let cursor = 0;
-    for (const file of files) {
-      if (!fs.existsSync(file)) continue;
-      if (fs.lstatSync(file).isSymbolicLink()) throw new Error('Symlinked event logs are forbidden.');
-      const fd = openLog(file, fs.constants.O_RDONLY | NOFOLLOW);
+
+  #snapshot(workspaceId) {
+    let files;
+    if (workspaceId !== undefined) files = [...this.#archives(workspaceId), this.#file(workspaceId)];
+    else {
       try {
-        for (const line of logLines(fd, fs.fstatSync(fd).size)) {
-          if (!line.trim()) continue;
-          cursor++;
-          if (cursor <= (options.cursor || 0)) continue;
-          yield { cursor, event: JSON.parse(line) };
+        files = fs.readdirSync(this.root)
+          .filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:\.\d+)?\.jsonl$/.test(name))
+          .map((name) => path.join(this.root, name));
+      } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    }
+    const groups = new Map();
+    for (const file of files) {
+      const stat = logStat(file);
+      if (!stat) continue;
+      const name = path.basename(file, '.jsonl');
+      const suffix = /^(.*)\.(\d+)$/.exec(name);
+      let owner = name, archive = null;
+      // A numbered name belongs to its own workspace if the first event
+      // names it. Otherwise treat it as an archive of the parent workspace.
+      if (suffix?.[1] && firstLogWorkspace(file, stat, true) !== name) {
+        owner = suffix[1];
+        archive = Number(suffix[2]);
+      }
+      if (workspaceId !== undefined && owner !== workspaceId) continue;
+      if (!groups.has(owner)) groups.set(owner, []);
+      groups.get(owner).push({ file, stat, workspaceId: owner, archive });
+    }
+    return [...groups.keys()].sort().flatMap((owner) =>
+      groups.get(owner).sort((a, b) => (a.archive ?? Infinity) - (b.archive ?? Infinity)));
+  }
+
+  *#records(files, start = 0, strict = false) {
+    let cursor = 0;
+    for (const { file, stat, workspaceId } of files) {
+      let fd;
+      try { fd = openLog(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NOFOLLOW); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        if (strict) throw new LogChanged(file);
+        continue;
+      }
+      try {
+        const current = fs.fstatSync(fd);
+        if (!current.isFile()) throw new Error('Non-regular event logs are forbidden.');
+        if (strict && !sameStat(stat, current)) throw new LogChanged(file);
+        let line = 0;
+        for (const { bytes, complete } of logRecords(fd, strict ? stat.size : current.size)) {
+          line++;
+          let body;
+          try { body = strict ? strictUtf8.decode(bytes) : bytes.toString('utf8'); }
+          catch {
+            yield { cursor: ++cursor, file: path.basename(file), line, workspaceId, readError: 'invalid_utf8' };
+            continue;
+          }
+          if (!body.trim() || ++cursor <= start) continue;
+          let event, readError;
+          try { event = JSON.parse(body); }
+          catch (error) { if (!strict) throw error; readError = 'invalid_json'; }
+          if (strict && !complete && event?.schema_version === 2) readError = 'unterminated_record';
+          yield { cursor, event, file: path.basename(file), line, workspaceId, readError };
         }
       } finally { fs.closeSync(fd); }
     }
   }
+
+  async *replay({ workspaceId, cursor = 0 } = {}) {
+    for (const entry of this.#records(this.#snapshot(workspaceId), cursor)) {
+      if (entry.event?.workspace_id !== entry.workspaceId) throw new Error('Event workspace does not match its log.');
+      yield { cursor: entry.cursor, event: entry.event };
+    }
+  }
+
+  async #inspect(workspaceId, options) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const snapshot = this.#snapshot(workspaceId);
+        const report = await inspectEventChain(this.#records(snapshot, 0, true), options);
+        const after = this.#snapshot(workspaceId);
+        if (snapshot.length === after.length && snapshot.every((entry, i) =>
+          entry.file === after[i].file && sameStat(entry.stat, after[i].stat))) return report;
+      } catch (error) {
+        if (!(error instanceof LogChanged)) throw error;
+      }
+    }
+    throw new Error('Event log changed during verification.');
+  }
+
+  verify({ workspaceId, resolveKey } = {}) {
+    return this.#inspect(workspaceId, { resolveKey });
+  }
+
+  merkleRoot({ workspaceId = 'default', from, to, resolveKey } = {}) {
+    return this.#inspect(workspaceId, { resolveKey, range: eventRange(from, to) });
+  }
+}
+
+function combineTails(older, newer) {
+  if (older?.seq === null || (older?.seq > 0 && newer && !(newer.seq > older.seq))) return invalidTail;
+  return newer ?? older;
 }

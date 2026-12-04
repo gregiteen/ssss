@@ -1219,7 +1219,7 @@ each with a shared contract test in the conformance suite (§12):
 | Adapter | Contract |
 |---------|----------|
 | **VFS** | `read(path) → {bytes, version, hash} \| null`; `writeAtomic(path, bytes, {version \| ifAbsent})` and `remove(path, {version})`, both compare-and-swap, failing with a version conflict and never a partial write. Rejects unsafe paths and symlink traversal. A VFS whose state outlives the process SHOULD provide `intentJournal()`, its co-located intent journal. |
-| **Event store** | `append(event)` durably and in order, rejecting a duplicate `event_id` across every writer; `replay({cursor, workspaceId})` in append order. SHOULD provide `findByIdempotencyKey(workspaceId, key) → event \| null`, the first event recorded under the key, across every writer and every rotated segment (§6.4). |
+| **Event store** | `append(event) → committedEvent` durably and in order, rejecting a duplicate `event_id` across every writer. Assigns the workspace chain fields and returns the stored record (§8.2). `replay({cursor, workspaceId})` iterates in append order. SHOULD provide `findByIdempotencyKey(workspaceId, key) → event \| null`, the first event recorded under the key, across every writer and every rotated segment (§6.4). |
 | **Intent journal** | `run(path, intent, commit, {resolve})` holds the path's commit lock across `commit`, first passing any leftover intent for the path to `resolve`, and removes the intent afterward unless `commit` asks to keep it; `recover(resolve)` resolves every intent whose writer is gone and reports live ones as `in_flight` (§6.3). |
 | **Idempotency store** | `get(workspace, key)`; `put(workspace, key, record)`, which rejects a second `put` for the same key across every writer. |
 | **Lease store** | `acquire`, `verify`, `renew`, `release` per §7, with at most one live lease per target across every writer. |
@@ -1358,7 +1358,7 @@ events exist only in the log.
 |-------|-------------|
 | `event_id` | Unique identity (§8.1). |
 | `event_type` | The kind of event. Kernel mutations use `ssss.mutation`. |
-| `schema_version` | Version of this record shape; currently `1`. |
+| `schema_version` | Record format version. Writers use `2`. Readers also accept `1`. |
 | `timestamp` | ISO 8601 commit time. |
 | `workspace_id` | The workspace. |
 | `primitive_id`, `primitive_version` | The qualified type (§5.6) and its version. `ssss:event` for `event` envelopes. |
@@ -1372,6 +1372,71 @@ events exist only in the log.
 | `changed_fields` | For `patch`, the sorted keys that were patched. |
 | `resource_status` | `prepared` if a resource coordinator took part (§6.3), else `null`. |
 | `payload` | The event-type-specific body (for `event` envelopes, the parsed `content`). |
+| `seq` | Version 2. Positive safe integer. Starts at `1` and increases by one for each version 2 event in the workspace. |
+| `prev_hash` | Version 2. SHA-256 over the full canonical JSON of the previous version 2 event in the workspace. The first version 2 event uses `null`. |
+| `event_hash` | Version 2. SHA-256 over the canonical JSON of this event with only `event_hash` omitted. |
+| `signature` | Optional in version 2. An object with `alg`, `key_id`, and `value`. |
+
+#### 8.2.1 Chain and signatures
+
+The store MUST assign the sequence and hashes at the append commit point under
+the same serialization boundary as event ID uniqueness. The chain continues
+across closed segments and the live log. A workspace may begin with version 1
+records. They remain readable and outside the chain. Once a workspace commits
+its first version 2 event, later records MUST use version 2.
+
+Canonical JSON uses UTF-8 with no insignificant whitespace. Sort object keys
+recursively by their UTF-16 code units, including numeric-looking keys. Keep
+array element order and use ECMAScript JSON serialization for keys and scalar
+values. All chain hashes use 64 lowercase hexadecimal digits. The previous
+event's full record includes its `event_hash` and any `signature`.
+
+For `alg: "Ed25519"`, the signature `value` is the unpadded base64url encoding
+of the Ed25519 signature. Sign the canonical event with `event_hash` and
+`signature.value` omitted. This covers the algorithm and key ID alongside the
+record fields. The host supplies the key. The reference stores accept
+`{ signing: { keyId, privateKey } }` in their constructor options. The engine
+accepts the same key configuration as `eventSigning`. The private key is a
+Node Ed25519 private `KeyObject`.
+
+#### 8.2.2 Verification and roots
+
+`ssss events verify <vault>` scans source records in replay order. It checks
+version, sequence, previous hash, event hash, and signature shape and reports
+the first break with its workspace, cursor, and, for JSONL, file and line. A
+break exits with status 1. Use `--workspace <id>` to restrict the scan. By
+default the scan covers all workspaces in sorted ID order and checks each
+chain independently. Both reference stores expose `verify({ workspaceId,
+resolveKey })`. A host may resolve an Ed25519 public `KeyObject` with
+`resolveKey(keyId, workspaceId)`. The CLI accepts repeated
+`--public-key <key-id>=<public-pem-file>` bindings. With a resolver or CLI
+public keys, every version 2 record must contain a signature that verifies
+with its public key. An unsigned version 2 record fails with
+`signature_required`. A leading version 1 prefix remains readable. Without
+keys, verification checks the chain and the shape of any signature present.
+The report includes both the signed record count and the verified signature
+count.
+
+`ssss events root <vault> --from <bound> --to <bound>` verifies the selected
+workspace from its start, then reports a Merkle root and leaf count. It uses
+the `default` workspace unless `--workspace <id>` is supplied. Use positive
+sequence numbers for an inclusive interval, or ISO dates or timestamps for
+the half-open interval `[from, to)`. Dates denote midnight UTC. Timestamps
+must include an offset or `Z` and may include up to three fractional second
+digits. The bounds use the same interval type. Only version 2 records in
+append order enter the tree. Both reference stores expose
+`merkleRoot({ workspaceId, from, to, resolveKey })`.
+
+Apply the SHA-256 tree in [RFC 9162 §2.1.1](https://www.rfc-editor.org/rfc/rfc9162.html#section-2.1.1)
+to the raw 32-byte `event_hash` values. Hash a leaf as
+`SHA-256(0x00 || event_hash_bytes)` and an interior node as
+`SHA-256(0x01 || left || right)`. Split at the largest power of two smaller
+than the number of leaves. The empty root is SHA-256 of the empty byte
+string. A broken chain produces no root. Both CLI commands accept
+`--event-log-dir <dir>` to override `<vault>/.events`.
+
+To detect truncation of a valid suffix or replacement of an unsigned chain,
+compare the result to a trusted prior root or chain head.
 
 ### 8.3 The Event Graph
 
