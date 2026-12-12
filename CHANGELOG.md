@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+### Added
+
+- Version 2 workspace event chains assign sequence numbers and canonical SHA-256 hashes at the serialized append boundary.
+- Optional Ed25519 event signatures bind the algorithm, key identity and event content.
+- `ssss events verify` checks source records across archive segments and reports the first invalid record. `ssss events root` computes a verified RFC 9162 Merkle root for sequence or time bounds.
+
+### Behavior changes hosts should check
+
+- Event-store adapters return the committed event and assign chain fields; legacy version 1 prefixes remain readable.
+- Supplying trusted public keys requires valid signatures on version 2 records. Without keys, verification checks integrity and signature shape, not signer authenticity.
+- Pin a trusted earlier root or chain head to detect truncation or replacement of an unsigned chain.
+
 ## [0.14.8] - 2026-12-01
 ### Fixed
 
