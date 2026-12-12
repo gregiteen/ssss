@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Add explicit owner-operated recovery for unsigned version 2 event chains followed by a version 1-only suffix in the active JSONL log. Normal verification remains fail-closed. Recovery defaults to an isolated plan; apply requires the exact source fingerprint, preserved originals, and a private backup. Migrated records retain their identity and content, carry unverified historical provenance, and do not acquire signatures.
+
 ## [0.15.0] - 2026-12-11
 ### Added
 

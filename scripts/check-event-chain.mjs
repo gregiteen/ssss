@@ -311,3 +311,72 @@ test('verify refuses missing segments, broken links, downgrades and partial line
   await assert.rejects(store.append({ ...event('forged'), seq: 3 }), /assigns chain fields/);
   await assert.rejects(store.append(event('unsafe', '../other')), /Unsafe event workspace_id/);
 });
+
+
+test('legacy-tail recovery plans, preserves originals, and commits only a matching snapshot', async (t) => {
+  const { root, logs } = vault(t);
+  fs.mkdirSync(logs);
+  const active = path.join(logs, 'auth.jsonl');
+  const legacy = event('old', 'auth');
+  fs.writeFileSync(active, line(legacy));
+  const store = new JsonlEventStore(logs);
+  const chain = await store.append(event('chained', 'auth'));
+  const trailing = [event('late-one','auth'),event('late-two','auth')];
+  fs.appendFileSync(active, trailing.map(line).join(''));
+  const original = fs.readFileSync(active);
+  const prefix = Buffer.from(line(legacy)+line(chain));
+  const args = ['--workspace','auth'];
+  const planned = command(root,'recover-legacy-tail',...args);
+  assert.equal(planned.status,0,planned.stderr);
+  const plan = JSON.parse(planned.stdout);
+  assert.equal(plan.applied,false);
+  assert.equal(plan.after.events,4);
+  assert.equal(plan.historical_authentication,'unverified');
+  assert.deepEqual(fs.readFileSync(active),original);
+  const backup=path.join(root,'backup');
+  assert.equal(command(root,'recover-legacy-tail',...args,'--apply').status,1);
+  assert.equal(command(root,'recover-legacy-tail',...args,'--apply=false','--expected-fingerprint',plan.source_fingerprint,'--backup-dir',backup).status,1);
+  assert.equal(command(root,'recover-legacy-tail',...args,'--apply','--expected-fingerprint','0'.repeat(64),'--backup-dir',backup).status,1);
+  assert(!fs.existsSync(backup));
+  assert.deepEqual(fs.readFileSync(active),original);
+  const applied=command(root,'recover-legacy-tail',...args,'--apply','--expected-fingerprint',plan.source_fingerprint,'--backup-dir',backup);
+  assert.equal(applied.status,0,applied.stderr);
+  const receipt=JSON.parse(applied.stdout);
+  assert.equal(receipt.applied,true);
+  assert.equal(receipt.verified.events,4);
+  assert.equal(receipt.verified.signed,0);
+  assert.deepEqual(fs.readFileSync(path.join(backup,'auth.jsonl')),original);
+  assert(fs.existsSync(path.join(backup,'recovery-receipt.json')));
+  assert(fs.readFileSync(active).subarray(0,prefix.length).equals(prefix));
+  const events=await replay(new JsonlEventStore(logs),{workspaceId:'auth'});
+  assert.deepEqual(events.slice(0,2),[legacy,chain]);
+  for(const [i,e] of events.slice(2).entries()){
+    const {schema_version,seq,prev_hash,event_hash,migration_provenance,...body}=e;
+    const {schema_version:oldVersion,...oldBody}=trailing[i];
+    assert.deepEqual(body,oldBody);
+    assert.equal(seq,2+i);
+    assert.equal(migration_provenance.original_record_sha256,sha(line(trailing[i])));
+    assert.equal(migration_provenance.historical_authentication,'unverified');
+  }
+  assert.equal(command(root,'recover-legacy-tail',...args).status,1);
+});
+
+test('legacy-tail recovery refuses other corruption, mixed suffixes, and signed history', async (t)=>{
+  const {root,logs}=vault(t);
+  const active=path.join(logs,'auth.jsonl');
+  const store=new JsonlEventStore(logs);
+  const first=await store.append(event('first','auth'));
+  const second=await store.append(event('second','auth'));
+  const attempt=()=>command(root,'recover-legacy-tail','--workspace','auth');
+  fs.writeFileSync(active,line({...first,payload:{corrupt:true}})+line(event('late','auth')));
+  assert.equal(attempt().status,1);
+  fs.writeFileSync(active,line(first)+line(event('late','auth'))+line(second));
+  assert.equal(attempt().status,1);
+  fs.writeFileSync(active,line(first)+line(event('late','auth')).trimEnd());
+  assert.equal(attempt().status,1);
+  fs.writeFileSync(active,'');
+  const {privateKey}=generateKeyPairSync('ed25519');
+  await new JsonlEventStore(logs,{signing:{keyId:'test',privateKey}}).append(event('signed','auth'));
+  fs.appendFileSync(active,line(event('late','auth')));
+  assert.equal(attempt().status,1);
+});

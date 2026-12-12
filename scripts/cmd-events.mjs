@@ -3,15 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createPublicKey } from 'node:crypto';
 import { JsonlEventStore } from '../src/events.mjs';
+import { recoverLegacyTail } from '../src/event-recovery.mjs';
 import { die, parseArgs, usage, wantsHelp } from './lib/cli.mjs';
 
 export async function run(argv) {
   if (wantsHelp(argv) || argv.length === 0) {
     console.log(usage({
-      summary: 'Verify event chains, compute a Merkle root, or maintain archive indexes.',
-      usage: 'ssss events <verify|root|index> <vault> [options]',
+      summary: 'Verify event chains, compute a Merkle root, maintain archive indexes, or recover an unsigned legacy suffix.',
+      usage: 'ssss events <verify|root|index|recover-legacy-tail> <vault> [options]',
       options: [
         ['--check', 'Index only. Report archive count, bytes and index status without writing.'],
+        ['--apply', 'Recovery only. Commit a verified plan during owner-controlled maintenance with writers quiesced.'],
+        ['--expected-fingerprint <sha256>', 'Recovery apply only. Exact source fingerprint from a prior plan.'],
+        ['--backup-dir <new-dir>', 'Recovery apply only. New private directory outside the event log for originals and receipts.'],
         ['--workspace <id>', 'Select a workspace. Root defaults to default. Other commands cover the vault.'],
         ['--event-log-dir <dir>', 'Use a custom event directory. The default is <vault>/.events.'],
         ['--from <bound> --to <bound>', 'Root only. Use ISO time bounds [from, to) or inclusive sequence numbers.'],
@@ -21,17 +25,20 @@ export async function run(argv) {
         'ssss events verify ./vault --workspace default',
         'ssss events root ./vault --from 2026-12-01 --to 2026-12-02',
         'ssss events index ./vault --check',
+        'ssss events recover-legacy-tail ./vault --workspace default',
       ],
     }));
     return;
   }
-  const { positionals, flags } = parseArgs(argv, { booleans: ['check'], multi: ['public-key'] });
+  if (argv.some(arg => arg.startsWith('--apply='))) die('Use the bare --apply switch; assigned values are not accepted.');
+  const { positionals, flags } = parseArgs(argv, { booleans: ['check', 'apply'], multi: ['public-key'] });
   const [verb, vault] = positionals;
-  if (!['verify', 'root', 'index'].includes(verb) || !vault || positionals.length !== 2) {
-    die('Expected events <verify|root|index> <vault>.');
+  if (!['verify', 'root', 'index', 'recover-legacy-tail'].includes(verb) || !vault || positionals.length !== 2) {
+    die('Expected events <verify|root|index|recover-legacy-tail> <vault>.');
   }
   const allowed = ['workspace', 'event-log-dir'];
   if (verb === 'index') allowed.push('check');
+  else if (verb === 'recover-legacy-tail') allowed.push('apply', 'expected-fingerprint', 'backup-dir');
   else allowed.push('public-key');
   if (verb === 'root') allowed.push('from', 'to');
   for (const [flag, value] of Object.entries(flags)) {
@@ -42,7 +49,16 @@ export async function run(argv) {
   }
   try {
     if (!fs.statSync(vault, { throwIfNoEntry: false })?.isDirectory()) die('The vault directory must exist.');
-    const store = new JsonlEventStore(flags['event-log-dir'] || path.join(vault, '.events'), { createRoot: false });
+    const root = flags['event-log-dir'] || path.join(vault, '.events');
+    if (verb === 'recover-legacy-tail') {
+      if (!flags.workspace) die('Recovery requires an explicit --workspace.');
+      if (!flags.apply && (flags['expected-fingerprint'] || flags['backup-dir'])) die('Apply options require --apply.');
+      const report = await recoverLegacyTail({ root, workspaceId: flags.workspace, apply: flags.apply,
+        expectedFingerprint: flags['expected-fingerprint'], backupDir: flags['backup-dir'] });
+      console.log(JSON.stringify(report));
+      return;
+    }
+    const store = new JsonlEventStore(root, { createRoot: false });
     if (verb === 'index') {
       const report = store.maintainArchiveIndexes({ workspaceId: flags.workspace, check: flags.check });
       console.log(JSON.stringify(report));
