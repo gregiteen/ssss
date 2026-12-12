@@ -8,6 +8,7 @@ tags: [ssss, operations, index]
 # SSSS operations index
 
 - [Conformance and testing](conformance-and-testing.md)
+- [Event chain recovery](event-recovery.md)
 - [Event log indexes](event-log-indexes.md)
 - [Release artifacts](release-artifacts.md)
 
