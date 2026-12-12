@@ -254,6 +254,36 @@ async function runBundleConformance() {
       return data.domain_name === 'REQUIREMENT' && data.registrar === 'REQUIREMENT';
     }));
 
+  // Qualified extension identifiers must retain their declared privacy class
+  // both when exporting and when validating an externally supplied bundle.
+  const qualifiedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ssss-qualified-portability-'));
+  try {
+    const registryDir = path.join(qualifiedRoot, 'registry');
+    const vault = path.join(qualifiedRoot, 'vault');
+    fs.mkdirSync(path.join(registryDir, 'extensions'), { recursive: true });
+    fs.mkdirSync(vault);
+    fs.copyFileSync(path.join(REGISTRY_DIR, 'core.json'), path.join(registryDir, 'core.json'));
+    const primitive = { family: 'extension', append_only: false, required_fields: ['type', 'name'] };
+    fs.writeFileSync(path.join(registryDir, 'extensions', 'fixture.json'), JSON.stringify({ registry: 'fixture', extends: 'core', document_primitives: {
+      private_record: { ...primitive, portability: 'tenant_private' },
+      public_record: { ...primitive, portability: 'structural' },
+    } }));
+    for (const name of ['private_record', 'public_record']) {
+      fs.writeFileSync(path.join(vault, `${name}.md`), ['---', `type: fixture:${name}`, 'title: Fixture', 'description: Synthetic fixture', 'timestamp: 2026-07-10T00:00:00Z', 'name: Fixture', '---', '', 'Synthetic content.', ''].join('\n'));
+    }
+    const opts = { registryDir, registryNames: ['fixture'] };
+    const backup = exportBundle(vault, { ...opts, profile: 'backup' });
+    check('backup preserves qualified private and structural records', backup.files.length === 2 && validateBundle(backup, opts).valid);
+    for (const profile of ['sale', 'template']) {
+      const exported = exportBundle(vault, { ...opts, profile });
+      check(`${profile} excludes qualified tenant-private records`, exported.files.length === 1 && exported.files[0].path === 'public_record.md' && validateBundle(exported, opts).valid);
+      const mislabeled = structuredClone(backup);
+      mislabeled.manifest.export_profile = profile;
+      const validation = validateBundle(mislabeled, opts);
+      check(`${profile} validation rejects qualified tenant-private records`, !validation.valid && validation.errors.some(error => error.includes("private_record.md' is tenant_private")), validation.errors.join('; '));
+    }
+  } finally { fs.rmSync(qualifiedRoot, { recursive: true, force: true }); }
+
   const missingFilesBundle = JSON.parse(JSON.stringify(bundle));
   delete missingFilesBundle.files;
   const missingFilesValidation = validateBundle(missingFilesBundle, { registryDir: REGISTRY_DIR });

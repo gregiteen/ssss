@@ -188,7 +188,7 @@ export function exportBundle(vaultRoot, opts = {}) {
   for (const file of vaultFiles) {
     const { data } = parseDocument(file.content);
     const type = data.type;
-    const typeDef = types.get(type);
+    const typeDef = resolvePrimitiveDefinition(registrySet, type);
     const klass = resolvePortability(typeDef, data);
     if (!includes.has(klass)) { dropped.push({ path: file.path, type, portability: klass }); continue; }
     if ((profile === 'sale' || profile === 'template') && klass === 'resource_bound') {
@@ -388,7 +388,7 @@ export function validateBundle(bundle, opts = {}) {
       )) {
         errors.push(`file '${document.path}' ${issue.field}: ${issue.issue}`);
       }
-      const klass = resolvePortability(types.get(data.type), data);
+      const klass = resolvePortability(def, data);
       if (!includes.has(klass)) {
         errors.push(`file '${document.path}' is ${klass}, excluded by profile '${m.export_profile}'`);
       }
