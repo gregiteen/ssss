@@ -10,8 +10,8 @@
 
 set -euo pipefail
 
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 <new-version>"
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != "--prepare-only" ]; }; then
+    echo "Usage: $0 <new-version> [--prepare-only]"
     exit 1
 fi
 
@@ -88,7 +88,11 @@ node scripts/build-reference-bundle.mjs
 echo "--- Generating Release SBOM ---"
 node scripts/generate-sbom.mjs
 
-echo "--- Propagating Portable Skill Across Fleet Repositories ---"
-node skills/ssss/core/scripts/maintain.mjs --apply
+if [ "${2:-}" != "--prepare-only" ]; then
+    echo "--- Propagating Portable Skill Across Fleet Repositories ---"
+    node skills/ssss/core/scripts/maintain.mjs --apply
+else
+    echo "Fleet propagation deferred until publication verification."
+fi
 
-echo "✅ Release preparation and local skill propagation complete for $NEW_VERSION."
+echo "✅ Release preparation complete for $NEW_VERSION."

@@ -33,3 +33,7 @@ ticket is dropped from the `sale` export, and its `domain` file carries only
 requirement placeholders.
 
 See also: `ssss help bundle`, `ssss help export`.
+
+### Qualified primitive portability (0.15.1)
+
+Bundle export and validation use the canonical registry resolver for qualified and aliased primitive identifiers. Sale and template exports exclude tenant-private records, and validation refuses a bundle carrying those records under either profile. Backup retains them. The synthetic qualified-record regression in `scripts/conformance.mjs` covers export, validation and backup behavior.

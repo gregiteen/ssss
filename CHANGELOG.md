@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-12
 ### Fixed
+
+- Accept npm 12 package inventory metadata when generating the release SBOM, retaining compatibility with earlier npm versions.
+- Preserve the declared portability class of qualified primitive types in bundle export and validation. Sale and template bundles exclude tenant-private extension records; backup retains them.
 
 - Add explicit owner-operated recovery for unsigned version 2 event chains followed by a version 1-only suffix in the active JSONL log. Normal verification remains fail-closed. Recovery defaults to an isolated plan; apply requires the exact source fingerprint, preserved originals, and a private backup. Migrated records retain their identity and content, carry unverified historical provenance, and do not acquire signatures.
 

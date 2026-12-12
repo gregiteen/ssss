@@ -18,7 +18,13 @@ const pack = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--i
   cwd: root,
   encoding: 'utf8',
 }));
-const files = pack[0].files.map(({ path: packedPath }) => {
+// npm 11 and earlier return an array; npm 12 keys pack metadata by package name.
+const entries = Array.isArray(pack) ? pack : Object.values(pack);
+const entry = entries.find(item => item.name === pkg.name && item.version === pkg.version);
+if (!entry || !Array.isArray(entry.files) || entry.files.length === 0) {
+  throw new Error(`npm pack did not return a file inventory for ${pkg.name}@${pkg.version}`);
+}
+const files = entry.files.map(({ path: packedPath }) => {
   const abs = path.resolve(root, packedPath);
   if (!abs.startsWith(root + path.sep) || !fs.statSync(abs).isFile()) {
     throw new Error(`Invalid packed file path: ${packedPath}`);

@@ -290,3 +290,7 @@ engine replay path), [Registry & portability](registry-and-portability.md)
 [Conformance and testing](../operations/conformance-and-testing.md) for the
 reference-bundle round-trip. See [Release artifacts](../operations/release-artifacts.md)
 for the versioned fixture and SBOM.
+
+### Qualified primitive portability (0.15.1)
+
+Bundle export and validation use the canonical registry resolver for qualified and aliased primitive identifiers. Sale and template exports exclude tenant-private records, and validation refuses a bundle carrying those records under either profile. Backup retains them. The synthetic qualified-record regression in `scripts/conformance.mjs` covers export, validation and backup behavior.

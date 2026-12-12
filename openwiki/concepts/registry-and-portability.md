@@ -404,3 +404,7 @@ checks the *contents* of individual vault files against the types the registry d
 registry can be checked with `ssss schema validate`. The composition path
 applies its own runtime checks in `composeRegistries`. See
 `src/registry.mjs:148` and `scripts/cmd-schema.mjs:1`.
+
+### Qualified primitive portability (0.15.1)
+
+Bundle export and validation use the canonical registry resolver for qualified and aliased primitive identifiers. Sale and template exports exclude tenant-private records, and validation refuses a bundle carrying those records under either profile. Backup retains them. The synthetic qualified-record regression in `scripts/conformance.mjs` covers export, validation and backup behavior.
