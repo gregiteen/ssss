@@ -96,5 +96,8 @@
   "bugs": {
     "url": "https://github.com/gregiteen/ssss/issues"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {}
 }
