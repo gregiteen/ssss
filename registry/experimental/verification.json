@@ -1,0 +1,156 @@
+{
+  "$schema": "https://ssss.dev/schemas/core-registry.schema.json",
+  "registry": "vi",
+  "extends": "core",
+  "version": "0.1.0",
+  "description": "Experimental private verification records. Presence of a record never establishes truth or authorization.",
+  "document_primitives": {
+    "vi:assertion": {
+      "family": "knowledge",
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "record_id",
+        "workspace_id",
+        "record_version",
+        "subject_ref",
+        "subject_hash",
+        "statement"
+      ],
+      "patterns": {
+        "record_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "workspace_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "subject_hash": "^sha256:[a-f0-9]{64}$"
+      },
+      "immutable_fields": [
+        "record_id",
+        "workspace_id",
+        "record_version"
+      ]
+    },
+    "vi:assumption": {
+      "family": "knowledge",
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "record_id",
+        "workspace_id",
+        "record_version",
+        "statement"
+      ],
+      "patterns": {
+        "record_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "workspace_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+      },
+      "immutable_fields": [
+        "record_id",
+        "workspace_id",
+        "record_version"
+      ]
+    },
+    "vi:evidence": {
+      "family": "knowledge",
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "record_id",
+        "workspace_id",
+        "record_version",
+        "artifact_ref",
+        "artifact_hash",
+        "evidence_kind"
+      ],
+      "patterns": {
+        "record_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "workspace_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "artifact_hash": "^sha256:[a-f0-9]{64}$"
+      },
+      "immutable_fields": [
+        "record_id",
+        "workspace_id",
+        "record_version"
+      ],
+      "enums": {
+        "evidence_kind": [
+          "formal",
+          "empirical",
+          "semantic",
+          "provenance"
+        ]
+      }
+    },
+    "vi:dependency": {
+      "family": "knowledge",
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "record_id",
+        "workspace_id",
+        "record_version",
+        "artifact_ref",
+        "artifact_hash",
+        "dependencies"
+      ],
+      "patterns": {
+        "record_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "workspace_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "artifact_hash": "^sha256:[a-f0-9]{64}$"
+      },
+      "immutable_fields": [
+        "record_id",
+        "workspace_id",
+        "record_version"
+      ]
+    },
+    "vi:obligation": {
+      "family": "knowledge",
+      "append_only": false,
+      "portability": "tenant_private",
+      "required_fields": [
+        "type",
+        "record_id",
+        "workspace_id",
+        "record_version",
+        "assertion_ref",
+        "assertion_hash",
+        "evidence_ref",
+        "evidence_hash",
+        "policy_hash",
+        "assumptions",
+        "dependencies"
+      ],
+      "patterns": {
+        "record_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "workspace_id": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        "assertion_hash": "^sha256:[a-f0-9]{64}$",
+        "evidence_hash": "^sha256:[a-f0-9]{64}$",
+        "policy_hash": "^sha256:[a-f0-9]{64}$"
+      },
+      "immutable_fields": [
+        "record_id",
+        "workspace_id",
+        "record_version"
+      ],
+      "references": {
+        "assertion_ref": {
+          "allowed_types": [
+            "vi:assertion"
+          ],
+          "hash_field": "assertion_hash",
+          "must_exist": true
+        },
+        "evidence_ref": {
+          "allowed_types": [
+            "vi:evidence"
+          ],
+          "hash_field": "evidence_hash",
+          "must_exist": true
+        }
+      }
+    }
+  }
+}

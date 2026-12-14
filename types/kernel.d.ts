@@ -57,6 +57,10 @@ export interface SsssKernel {
   execute(command: SsssCommand, context: { principal: VerifiedPrincipal; [key: string]: unknown }): Promise<SsssResponse>;
   /** Resolve commit intents whose writer is gone; report live ones as `in_flight`. */
   recover(): Promise<SsssRecoveryResult[]>;
+  /** Experimental read-only receipt check. Requires trusted host callbacks at construction. */
+  verifyReceipt(receipt: unknown, request: { workspaceId: string; subjectPath: string; obligationId: string },
+    context: { principal: VerifiedPrincipal }): Promise<{ valid: boolean; accepted: boolean; reason?: string;
+      attested_result?: string; evidence_kind?: string; receipt_hash?: string }>;
   registry: unknown;
   validator: unknown;
 }

@@ -10,6 +10,7 @@ import { createCapabilityAuthorizer, validateVerifiedPrincipal } from './authori
 import { createCanonicalEvent, idempotentEventId } from './events.mjs';
 import { MemoryIdempotencyStore } from './idempotency.mjs';
 import { MemoryIntentJournal } from './intents.mjs';
+import { verifyVerificationReceipt } from './verification-receipt.mjs';
 
 export { MemoryIdempotencyStore } from './idempotency.mjs';
 export { FileIntentJournal, MemoryIntentJournal } from './intents.mjs';
@@ -93,6 +94,8 @@ export function createKernel(options = {}) {
     idempotencyStore = new MemoryIdempotencyStore(),
     authorize = createCapabilityAuthorizer(),
     resourceCoordinator = null,
+    authorizeVerification = null,
+    resolveVerificationContext = null,
     clock = () => new Date().toISOString(),
     idGenerator = () => crypto.randomUUID(),
   } = options;
@@ -531,5 +534,35 @@ export function createKernel(options = {}) {
     return response;
   }
 
-  return { execute, recover, registry: registrySet, validator };
+  // Experimental read-only boundary. These callbacks are configured by the
+  // trusted host, never by an envelope. They must enforce resource ACLs and
+  // derive current dependency/evidence hashes from an authoritative snapshot.
+  // A valid receipt is NOT a capability, mutation authorization, or truth claim.
+  async function verifyReceipt(receipt, request, context = {}) {
+    const fail = reason => ({ valid: false, accepted: false, reason });
+    const principal = context?.principal;
+    const { workspaceId, subjectPath, obligationId } = request || {};
+    if (typeof workspaceId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(workspaceId)
+      || !isSafeDocumentPath(subjectPath)
+      || typeof obligationId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(obligationId)) return fail('invalid_request');
+    if (!validateVerifiedPrincipal(principal).valid || !principal.workspaceIds.includes(workspaceId)
+      || !['verified', 'elevated', 'hardware'].includes(principal.authentication.assurance)) return fail('unauthorized');
+    if (typeof authorizeVerification !== 'function' || typeof resolveVerificationContext !== 'function') return fail('unsupported_host');
+    // Copy the untrusted receipt before awaiting host I/O; never give its fields
+    // to the resolver as the expected state.
+    let snapshot;
+    try { snapshot = structuredClone(receipt); }
+    catch { return fail('invalid_receipt'); }
+    const scope = Object.freeze({ workspaceId, subjectPath, obligationId });
+    try {
+      if (await authorizeVerification({ ...scope, principal }) !== true) return fail('forbidden');
+      const trusted = await resolveVerificationContext({ ...scope, principal });
+      if (!trusted || trusted.policy?.workspace_id !== workspaceId) return fail('missing_trusted_context');
+      return verifyVerificationReceipt(snapshot, { ...trusted, now: clock() });
+    } catch {
+      return fail('verification_context_unavailable');
+    }
+  }
+
+  return { execute, recover, verifyReceipt, registry: registrySet, validator };
 }

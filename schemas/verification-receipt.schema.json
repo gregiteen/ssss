@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ssss.dev/schemas/verification-receipt.schema.json",
+  "title": "Experimental SSSS Verification Receipt v1",
+  "description": "Structural validation only. Sorted digests, Gregorian dates, binding, signature, revocation and trusted policy require semantic verification.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "workspace_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "subject_hash": {
+      "$ref": "#/$defs/digest"
+    },
+    "assertion_hash": {
+      "$ref": "#/$defs/digest"
+    },
+    "evidence_hash": {
+      "$ref": "#/$defs/digest"
+    },
+    "evidence_kind": {
+      "$ref": "#/$defs/kind"
+    },
+    "dependency_hashes": {
+      "$ref": "#/$defs/digestList"
+    },
+    "assumption_hashes": {
+      "$ref": "#/$defs/digestList"
+    },
+    "policy_hash": {
+      "$ref": "#/$defs/digest"
+    },
+    "verifier_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "verifier_version": {
+      "$ref": "#/$defs/identifier"
+    },
+    "verifier_config_hash": {
+      "$ref": "#/$defs/digest"
+    },
+    "key_id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "result": {
+      "enum": [
+        "verified",
+        "disproved",
+        "unknown",
+        "timeout",
+        "unsupported"
+      ]
+    },
+    "issued_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "expires_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$",
+      "minLength": 86,
+      "maxLength": 86
+    }
+  },
+  "required": [
+    "schema_version",
+    "workspace_id",
+    "subject_hash",
+    "assertion_hash",
+    "evidence_hash",
+    "evidence_kind",
+    "dependency_hashes",
+    "assumption_hashes",
+    "policy_hash",
+    "verifier_id",
+    "verifier_version",
+    "verifier_config_hash",
+    "key_id",
+    "result",
+    "issued_at",
+    "expires_at",
+    "signature"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "minLength": 71,
+      "maxLength": 71
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "kind": {
+      "enum": [
+        "formal",
+        "empirical",
+        "semantic",
+        "provenance"
+      ]
+    },
+    "digestList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/digest"
+      },
+      "uniqueItems": true,
+      "maxItems": 4096
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+      "minLength": 24,
+      "maxLength": 24
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "workspace_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "verifier_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "verifier_version": {
+          "$ref": "#/$defs/identifier"
+        },
+        "verifier_config_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "key_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "evidence_kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "public_key_hash": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "verifier_id",
+        "verifier_version",
+        "verifier_config_hash",
+        "key_id",
+        "evidence_kind",
+        "public_key_hash"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

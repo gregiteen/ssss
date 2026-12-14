@@ -29,6 +29,10 @@
     "./ui": "./src/ui.mjs",
     "./http": "./src/http.mjs",
     "./guard": "./src/guard.mjs",
+    "./verification-receipt": "./src/verification-receipt.mjs",
+    "./verification-records": "./src/verification-records.mjs",
+    "./verification-host": "./src/verification-host.mjs",
+    "./proof-carrying-bundle": "./src/proof-carrying-bundle.mjs",
     "./conformance/fixtures.json": "./conformance/fixtures.json",
     "./conformance/reference-bundle.ucw.json": "./conformance/reference-bundle.ucw.json",
     "./registry/core.json": "./registry/core.json",
@@ -64,7 +68,9 @@
   ],
   "scripts": {
     "conformance": "node ./scripts/conformance.mjs conformance",
-    "test": "node ./scripts/conformance.mjs conformance --engine && node ./scripts/check-conformance-cwd-independence.mjs && node ./scripts/check-events-streaming.mjs && node ./scripts/check-event-indexes.mjs && node --test ./scripts/check-event-chain.mjs && node ./scripts/check-frontmatter.mjs && node ./scripts/check-commit-durability.mjs && node ./scripts/check-public-repo.mjs"
+    "test:formal-toolchain": "node ./scripts/check-formal-toolchain.mjs",
+    "test:verification-corpus": "node ./scripts/check-verification-receipt-corpus.mjs",
+    "test": "node ./scripts/conformance.mjs conformance --engine && node ./scripts/check-conformance-cwd-independence.mjs && node ./scripts/check-events-streaming.mjs && node ./scripts/check-event-indexes.mjs && node --test ./scripts/check-event-chain.mjs ./scripts/check-verification-receipt.mjs ./scripts/check-verification-records.mjs ./scripts/check-verification-host.mjs ./scripts/check-proof-carrying-bundle.mjs && node ./scripts/check-frontmatter.mjs && node ./scripts/check-commit-durability.mjs && node ./scripts/check-public-repo.mjs"
   },
   "keywords": [
     "ssss",
