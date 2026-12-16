@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ssss.dev/schemas/action-authorization.schema.json",
+  "title": "Experimental SSSS action authorization v1",
+  "description": "Structural shape only; host must verify signatures, exact action binding, trusted context, expiry, revocation and replay protection.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/intent"
+    },
+    {
+      "$ref": "#/$defs/grant"
+    },
+    {
+      "$ref": "#/$defs/approval"
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "digest": {
+      "type": "string",
+      "minLength": 71,
+      "maxLength": 71,
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "intent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "principal_id",
+        "workspace_id",
+        "tool_id",
+        "target_id",
+        "principal_kind",
+        "args_hash",
+        "before_hash",
+        "after_hash",
+        "policy_hash",
+        "tool_hash",
+        "effect",
+        "impact"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "principal_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "workspace_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tool_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "target_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "principal_kind": {
+          "enum": [
+            "human",
+            "agent",
+            "service",
+            "system"
+          ]
+        },
+        "args_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "before_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "after_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "policy_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "tool_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "effect": {
+          "enum": [
+            "local_atomic",
+            "external_non_atomic"
+          ]
+        },
+        "impact": {
+          "enum": [
+            "normal",
+            "high"
+          ]
+        }
+      }
+    },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "issuer_id",
+        "key_id",
+        "issued_at",
+        "expires_at",
+        "signature",
+        "intent_hash",
+        "nonce"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "issuer_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "key_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "issued_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 6170,
+          "maxLength": 6170,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "intent_hash": {
+          "$ref": "#/$defs/digest"
+        },
+        "nonce": {
+          "$ref": "#/$defs/identifier"
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "issuer_id",
+        "key_id",
+        "issued_at",
+        "expires_at",
+        "signature",
+        "grant_hash"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "issuer_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "key_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "issued_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 6170,
+          "maxLength": 6170,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "grant_hash": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    }
+  }
+}

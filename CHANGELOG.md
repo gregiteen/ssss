@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-15
+### Added
+- Experimental ML-DSA-87 action authorization grants, independent high-impact approval, and a process-local reference CAS/nonce broker. No production effect execution or durable replay protection is implied. Portable action authorization schema and independent 200-case Python/OpenSSL corpus are required by prepublish.
+
 ## [0.16.0] - 2026-12-15
 ### Added
 - Native ML-DSA-87 event signing, strict signing and verification policies, and trusted historical migration checkpoints.
