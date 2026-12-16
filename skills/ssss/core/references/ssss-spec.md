@@ -1261,25 +1261,13 @@ wire contract.
     "content": "---\ntype: assistant\nname: Support Bot\ntitle: Support Bot\ndescription: Customer support assistant\ntimestamp: 2026-07-02T00:00:00Z\n---\nHelp customers.\n"
   }
   ```
-  Callers attaching an explicit principal context MAY submit:
-  ```json
-  {
-    "envelope": {
-      "type": "operation",
-      "idempotency_key": "00000000-0000-0000-0000-000000000001",
-      "path": "assistants/support-bot.md",
-      "workspace_id": "ws-main",
-      "content": "---\ntype: assistant\nname: Support Bot\ntitle: Support Bot\ndescription: Customer support assistant\ntimestamp: 2026-07-02T00:00:00Z\n---\nHelp customers.\n"
-    },
-    "principal": {
-      "id": "agent-1",
-      "kind": "agent",
-      "workspaceIds": ["ws-main"],
-      "capabilities": ["*:*"],
-      "authentication": { "provider": "token", "assurance": "verified" }
-    }
-  }
-  ```
+  A request MAY wrap the envelope in an `envelope` property, but MUST NOT contain
+  a client-supplied `principal` at either level. The HTTP host MUST reject such
+  requests and resolve the principal from trusted authentication independently.
+  Remote callers MUST NOT receive system identity. The reference CLI requires
+  explicit `--trusted-local` mode, accepts loopback clients only, and is not a
+  multi-tenant authentication service. A bearer token alone does not establish
+  a scoped principal. Programmatic network hosts supply an authentication callback.
 - **Response Body**: The kernel response object (§6.5) serialized as JSON:
   - On commit: `201 Created` with `{ "success": true, "type": "operation", ... }`.
   - On idempotent replay or dry run: `200 OK` with `{ "success": true, "replay": true, ... }`.
@@ -1397,7 +1385,48 @@ of the Ed25519 signature. Sign the canonical event with `event_hash` and
 record fields. The host supplies the key. The reference stores accept
 `{ signing: { keyId, privateKey } }` in their constructor options. The engine
 accepts the same key configuration as `eventSigning`. The private key is a
-Node Ed25519 private `KeyObject`.
+Node ML-DSA-87 or legacy Ed25519 private `KeyObject`. For post-quantum
+authentication, use `alg: "ML-DSA-87"` (NIST FIPS 204), with a 4627-byte
+signature encoded as canonical unpadded base64url and the same canonical
+signed fields. The algorithm is bound into the signature; verifiers MUST
+match the resolved public key type to the declared algorithm. Hosts requiring
+post-quantum authentication MUST authorize only ML-DSA-87 keys for new
+events; legacy Ed25519 history is not retroactively quantum secure. Native
+ML-DSA requires Node.js 24.6 or later. No algorithm fallback is performed.
+For external custody, the reference stores and engine additionally accept
+`{ keyId, publicKey, signBytes }` in place of a private key. The public key
+MUST be independently trusted. `signBytes(bytes, {keyId, alg, workspaceId, seq})`
+may return a Promise of raw signature bytes; the store checks the exact
+canonical input, signature length, key type and cryptographic validity before
+append. No private key is passed through this interface. Failed signing does
+not advance the chain. Memory appends serialize and file appends hold the
+workspace lock during signing; hosts must bound provider latency and avoid
+recursive signing or lock acquisition. The adapter is not a sandbox or an
+authorization service. The host owns authorization, isolation, key lifecycle,
+and durable provider audit. `externalEventSigningVersion` is 1 in the events
+module for compatible consumers. Hosts may use the exported `withEventHostLock`
+for a separate owner-controlled local lock spanning an audit verification,
+append and checkpoint acknowledgement. This lock MUST NOT be the event
+store append lock. It is not distributed consensus or rollback protection;
+independent durable witness state and compare-and-set acknowledgement are
+required to detect a truncated or unacknowledged history.
+
+The reference stores accept `requirePostQuantum: true` and the engine accepts
+`requirePostQuantumEvents: true` to reject missing or classical signing keys.
+`verify`, `merkleRoot` and `compareEventReplicas` accept
+`requirePostQuantum: true`, exposed by `--require-post-quantum` in the CLI.
+This strict verification profile requires an independently trusted resolver
+and rejects every v1 record, unsigned v2 record and non-ML-DSA-87 signature.
+A checkpoint cannot exempt a classical record under this profile. An empty
+chain has zero authenticated events, not evidence of historical integrity.
+For mixed-history migration, `postQuantumEventResolver(resolveKey)`
+may be given `{legacyCheckpoint}` from independently trusted storage. The
+caller MUST also verify that exact checkpoint against the source chain;
+classical signatures are permitted only in its workspace through its sequence.
+Unsigned v1 history is not authenticated by the migration resolver or by a
+v2 checkpoint. Migration verification is not strict whole-history verification. All consumers and
+replica writers must enforce the same host policy; older clients are not
+prevented from writing by a local constructor option alone.
 
 #### 8.2.2 Verification and roots
 
@@ -1407,8 +1436,8 @@ the first break with its workspace, cursor, and, for JSONL, file and line. A
 break exits with status 1. Use `--workspace <id>` to restrict the scan. By
 default the scan covers all workspaces in sorted ID order and checks each
 chain independently. Both reference stores expose `verify({ workspaceId,
-resolveKey })`. A host may resolve an Ed25519 public `KeyObject` with
-`resolveKey(keyId, workspaceId)`. The CLI accepts repeated
+resolveKey })`. A host may resolve an ML-DSA-87 or legacy Ed25519 public `KeyObject` with
+`resolveKey(keyId, workspaceId, alg, seq)`. The CLI accepts repeated
 `--public-key <key-id>=<public-pem-file>` bindings. With a resolver or CLI
 public keys, every version 2 record must contain a signature that verifies
 with its public key. An unsigned version 2 record fails with
@@ -1435,8 +1464,168 @@ than the number of leaves. The empty root is SHA-256 of the empty byte
 string. A broken chain produces no root. Both CLI commands accept
 `--event-log-dir <dir>` to override `<vault>/.events`.
 
-To detect truncation of a valid suffix or replacement of an unsigned chain,
-compare the result to a trusted prior root or chain head.
+To detect truncation of a valid suffix or divergence from an observed chain,
+retain the successful workspace-specific report's `checkpoint` (`workspace_id`,
+`seq`, `hash`) in independent trusted storage. The hash is SHA-256 of the full
+canonical version 2 record, including its event hash and signature if present.
+Pass this checkpoint as `expectedCheckpoint` to either reference store's
+`verify` or `merkleRoot`, with the same explicit workspace ID, or use
+`--workspace <id> --checkpoint <json-file>` on the CLI. A valid extension returns
+its newer checkpoint. A shorter chain fails with `checkpoint_missing`; a
+conflicting record at the pinned sequence fails with `checkpoint_mismatch`.
+A failed check returns no Merkle root. A legacy-only or empty history has no
+checkpoint (`null`). This does not authenticate a legacy prefix or an untrusted
+checkpoint, detect forks after the pinned sequence, or implement consensus or
+replication. Retain the pin outside the replica being verified.
+
+#### 8.2.3 Read-only replica comparison
+
+The reference implementation exports `compareEventReplicas(left, right,
+{ workspaceId, resolveKey, expectedCheckpoint })` from its events module.
+The CLI exposes the same operation as `ssss events compare <vault>
+--workspace <id> --peer-vault <dir>`. Both stores are verified for the
+explicit workspace, optionally against a trusted checkpoint and public keys.
+Equal heads yield `equal`. A verified shorter chain that is a prefix of the
+longer chain yields `left_behind` or `right_behind` with a missing event count.
+Conflicting histories yield `diverged`, never a winner selected by length or
+timestamp. Corruption yields `invalid`; a legacy prefix yields
+`legacy_unanchored` because version 2 genesis does not commit to legacy
+records. A changed longer snapshot during prefix verification yields
+`changed_during_comparison`. The CLI exits nonzero for these four unsafe
+relations. The report contains both observed verification reports and does
+not expose event payloads.
+
+Comparison describes independently observed snapshots, not an atomic
+cross-host view. Hosts MUST revalidate the relevant checkpoints under their
+own coordination before applying any transfer. The comparison does not
+authenticate a peer, transmit records, elect a writer, or authorize replay.
+No logs are modified by comparison; conflicting histories require a separate,
+explicit resolution policy.
+
+#### 8.2.4 Resumable signed archive replication (reference API)
+
+The events module exports `exportEventBatch(store, { workspaceId, after,
+limit, resolveKey })` and `verifyEventBatch(batch, { workspaceId, after,
+resolveKey })`. An explicit null receiver checkpoint represents genesis.
+The exporter verifies the source, selects up to the requested positive
+integer record count (default 100), preserves the sealed records, and
+rechecks its source snapshot. The batch carries `workspace_id`, `after`,
+`end`, `events`, and an advisory `more` flag. Every transferred record
+must be v2, contiguous, hash-valid and signed by a key accepted by the
+host-supplied workspace-aware public-key resolver. The receiver checks
+the batch against its independently trusted local head, not a peer's claim.
+Legacy prefixes, stale anchors and conflicting histories fail closed.
+
+A dedicated `JsonlEventStore(root, { replicaOnly: true })` supports
+`appendReplicaBatch(batch, { workspaceId, resolveKey })`. The receiver
+verifies its existing chain under its append lock, validates the entire
+batch and duplicate IDs before appending, preserves original record hashes
+and signatures, and flushes each record using the normal append path.
+The batch is not a single atomic transaction: after an interruption,
+verify the durable local head and request the remaining suffix. An incomplete
+or damaged record must be diagnosed rather than silently discarded.
+Replica-only mode rejects ordinary append calls on that instance; the host
+must dedicate and protect its mirror directory from other writers.
+
+These APIs replicate an event archive, not materialized application state.
+They do not authenticate or encrypt network connections, authorize access
+to payloads, resolve competing writers, or establish global freshness.
+Hosts must enforce workspace access, independently trusted keys/checkpoints,
+transport limits and confidentiality, and explicit writer coordination.
+Do not use the mirror as a live application vault without a separately
+validated state-reconstruction protocol.
+
+#### 8.2.5 Authenticated HTTPS archive pull (reference adapter)
+
+The package exports `./replica-http` with `createReplicaHttpsServer` and
+`fetchReplicaBatch`. A host supplies TLS credentials, an authentication
+callback, workspace-specific source routing and a trusted signing-key
+resolver. The read-only endpoint is `POST /v1/replica/batch` with JSON
+`{workspace_id, after, limit}`. The server requires an independently
+authenticated non-system principal with verified or stronger assurance,
+the exact `ssss:replica:read` capability, and explicit membership in the
+requested workspace. Authorization precedes source access. Responses
+contain the signed batch described above, with caching disabled.
+No remote import or application mutation endpoint is exposed.
+
+TLS 1.3 with the hybrid `X25519MLKEM768` key agreement group is required on
+both endpoints. Classical-only groups and TLS 1.2 are not permitted. A runtime
+without that group cannot use this adapter. The client validates certificates
+and hostnames, rejects non-HTTPS URLs and does not follow redirects. Hybrid
+key agreement protects session confidentiality against future quantum attacks.
+TLS handshake signatures are restricted to ML-DSA-87 (`mldsa87`). Hosts
+MUST provision an independently trusted post-quantum certificate chain;
+handshake algorithm restriction alone is not evidence of deployed PKI trust. Hosts control certificate
+and signing-key trust independently. Record counts, request bytes, response
+bytes and transport timeouts are configurable; the default maximums are 100
+records, 16 KiB request, 4 MiB response, and 30 seconds. An individual record
+that exceeds the response budget cannot be split and requires a larger
+explicit budget. Authentication and workspace routing callbacks are trusted
+host responsibilities and must enforce their own execution limits.
+The client verifies the returned signed batch before exposing it to the caller.
+The caller imports it only into an isolated replica store, and after an
+interrupted request resumes from its last verified durable checkpoint.
+Authentication failures, malformed requests and conflicts do not reveal
+underlying source error details. This reference pull protocol does not
+provide peer discovery, global freshness guarantees or multi-writer consensus.
+
+#### 8.2.6 Read-only document recovery (reference API)
+
+The package exports `./state-recovery`. The event log records content hashes,
+not the document bytes needed to recover a vault. `buildRecoveryPlan` requires
+a workspace ID, trusted observed checkpoint, workspace-aware signing-key
+resolver, event store and explicit trusted baseline manifest (path and SHA-256
+hash immediately before v2 genesis). An empty baseline is appropriate only
+for a known empty initial workspace. The reference implementation verifies
+the signed history and its stable head, rejects legacy prefixes and duplicate
+event identities, and checks every document mutation's before-hash against
+the reconstructed state. The result is a sorted path/hash manifest with the
+verified head and a deterministic state hash. Standalone event envelopes do
+not mutate document state. Unknown document mutations, unsafe paths and
+portable filename collisions are rejected.
+
+`resolveRecoveryContents` takes a trusted recovery plan and host-supplied
+content resolver. Every final document must be available as bytes matching its
+expected hash; otherwise the entire resolution fails. The plan hash detects
+accidental changes, not malicious replacement of a trusted plan. Hosts must
+protect the baseline, plan and content source and enforce their own access
+policy. These APIs never modify a vault or execute external side effects.
+They cannot recover missing bytes from hashes, account for unlogged writes,
+or establish completeness beyond the trusted baseline and verified history.
+
+#### 8.2.7 Durable recovery snapshots (reference API)
+
+The package exports `./recovery-store` with `FileRecoveryStore(root,
+{workspaceId, encryptionKey})`. The host supplies a dedicated, owner-controlled private
+storage directory outside live vaults. The store keeps separate workspace
+namespaces for blobs and snapshot manifests. Content is addressed by its
+SHA-256 byte hash, deduplicated within the workspace, and checked again
+when read. Existing objects are never overwritten. Publication uses an
+exclusive link to a flushed temporary file, followed by directory sync;
+the host must use a filesystem supporting these operations. A crash may
+leave an unreferenced blob or temporary file, but the manifest is published
+only after all its referenced content has been verified and stored.
+
+`capture(plan, {resolveContent})` accepts a trusted recovery plan from
+Section 8.2.6 and returns the workspace, checkpoint, state hash and document
+count. `restore(stateHash)` requires an independently trusted snapshot
+hash, checks the manifest and every referenced blob, and returns recovered
+document bytes without writing to a vault. Identical snapshots are
+idempotent; damaged objects or workspace mismatches fail closed.
+
+The reference store requires a 32-byte recovery key by default. Objects use
+AES-256-GCM with independent random 96-bit nonces, workspace/kind/hash-bound
+AAD, HKDF-SHA256 purpose-separated keys and HMAC-SHA256 object names. Legacy
+plaintext mode requires explicit `allowPlaintext: true`. `wrapRecoveryKey`
+and `unwrapRecoveryKey` use an independently authenticated ML-KEM-1024 key,
+HKDF-SHA256 with the SHA-256 digest of the canonical envelope transcript as
+info, and AES-256-GCM. The full transcript is also authenticated as AAD.
+Hosts own key provisioning, authorization, backup retention and independent
+snapshot-hash protection. `restoreToDirectory` restores verified bytes to an
+isolated new directory, not a live vault. The store captures only the
+documents in its supplied verified plan; it does not automatically
+capture every historical version, restore an application, or schedule
+backups. Do not expose the storage directory to untrusted writers.
 
 ### 8.3 The Event Graph
 

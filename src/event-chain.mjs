@@ -31,32 +31,55 @@ export function eventDraft(input) {
   return event;
 }
 
-export function eventSigner(signing) {
-  if (signing === undefined) return undefined;
-  const { keyId, privateKey } = signing ?? {};
-  if (typeof keyId !== 'string' || !keyId || !(privateKey instanceof crypto.KeyObject)
-    || privateKey.type !== 'private' || privateKey.asymmetricKeyType !== 'ed25519') {
-    throw new Error('Event signing requires a key ID and an Ed25519 private KeyObject.');
+// Algorithm identifiers and exact wire sizes are part of the signed format.
+const eventAlgorithms = Object.freeze({
+  Ed25519: { keyType: 'ed25519', size: 64 },
+  'ML-DSA-87': { keyType: 'ml-dsa-87', size: 4627 },
+});
+
+export function eventSigner(signing, { requirePostQuantum = false } = {}) {
+  if (typeof requirePostQuantum !== 'boolean') throw new Error('Invalid post-quantum signing policy.');
+  if (signing === undefined && !requirePostQuantum) return undefined;
+  const { keyId, privateKey, publicKey, signBytes } = signing ?? {};
+  if (typeof keyId !== 'string' || !keyId) throw new Error(requirePostQuantum ? 'Post-quantum event signing requires an ML-DSA-87 key and key ID.' : 'Event signing requires a key ID and signing key.');
+  const external = signBytes !== undefined || publicKey !== undefined;
+  if (external) {
+    if (privateKey !== undefined || typeof signBytes !== 'function' || !(publicKey instanceof crypto.KeyObject) || publicKey.type !== 'public') {
+      throw new Error('External event signing requires a trusted public KeyObject and signBytes callback, without a private key.');
+    }
+    const alg = Object.keys(eventAlgorithms).find(name => eventAlgorithms[name].keyType === publicKey.asymmetricKeyType);
+    if (!alg || (requirePostQuantum && alg !== 'ML-DSA-87')) throw new Error('Post-quantum event signing requires ML-DSA-87.');
+    return async event => {
+      const bytes = signatureBytes(event, keyId, alg);
+      // Give the provider a copy; verify against the original canonical input.
+      const response = await signBytes(Buffer.from(bytes), Object.freeze({ keyId, alg, workspaceId: event.workspace_id, seq: event.seq }));
+      if (!(response instanceof Uint8Array) || response.byteLength !== eventAlgorithms[alg].size) throw new Error('External event signer returned an invalid signature.');
+      const signature = Buffer.from(response);
+      if (!crypto.verify(null, bytes, publicKey, signature)) throw new Error('External event signer returned an invalid signature.');
+      return { alg, key_id: keyId, value: signature.toString('base64url') };
+    };
   }
-  return (event) => ({
-    alg: 'Ed25519',
-    key_id: keyId,
-    value: crypto.sign(null, signatureBytes(event, keyId), privateKey).toString('base64url'),
-  });
+  const alg = Object.keys(eventAlgorithms).find(name => eventAlgorithms[name].keyType === privateKey?.asymmetricKeyType);
+  if (requirePostQuantum && alg !== 'ML-DSA-87') throw new Error('Post-quantum event signing requires an ML-DSA-87 private key.');
+  if (!(privateKey instanceof crypto.KeyObject) || privateKey.type !== 'private' || !alg) {
+    throw new Error('Event signing requires a key ID and an ML-DSA-87 or Ed25519 private KeyObject.');
+  }
+  return event => ({ alg, key_id: keyId,
+    value: crypto.sign(null, signatureBytes(event, keyId, alg), privateKey).toString('base64url') });
 }
 
-function signatureBytes(event, keyId) {
-  return Buffer.from(canonicalJson({ ...event, signature: { alg: 'Ed25519', key_id: keyId } }));
+function signatureBytes(event, keyId, alg) {
+  return Buffer.from(canonicalJson({ ...event, signature: { alg, key_id: keyId } }));
 }
 
-export function sealEvent(draft, previous, sign) {
+export async function sealEvent(draft, previous, sign) {
   if (chainFields.some((field) => Object.hasOwn(draft, field))) {
     throw new Error('The event store assigns chain fields and signatures.');
   }
   const seq = (previous?.seq ?? 0) + 1;
   if (previous?.seq === null || !Number.isSafeInteger(seq)) throw new Error('Invalid event chain tail.');
   const event = { ...draft, schema_version: 2, seq, prev_hash: previous?.hash ?? null };
-  if (sign) event.signature = sign(event);
+  if (sign) event.signature = await sign(event);
   event.event_hash = sha256(canonicalJson(event));
   return event;
 }
@@ -82,20 +105,76 @@ export function eventLink(event) {
 function signatureError(event, resolveKey) {
   const { signature, event_hash, ...body } = event;
   const { alg, key_id: keyId, value } = signature ?? {};
-  if (!signature || Object.keys(signature).length !== 3 || alg !== 'Ed25519' || typeof keyId !== 'string' || !keyId
-    || typeof value !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(value)) {
+  const suite = typeof alg === 'string' && Object.hasOwn(eventAlgorithms, alg) ? eventAlgorithms[alg] : undefined;
+  if (!signature || Object.keys(signature).length !== 3 || !suite || typeof keyId !== 'string' || !keyId
+    || typeof value !== 'string' || value.length !== Math.ceil(suite.size * 4 / 3) || !/^[A-Za-z0-9_-]+$/.test(value)) {
     return 'invalid_signature';
   }
   const bytes = Buffer.from(value, 'base64url');
-  if (bytes.toString('base64url') !== value) return 'invalid_signature';
+  if (bytes.length !== suite.size || bytes.toString('base64url') !== value) return 'invalid_signature';
   if (resolveKey) {
-    const key = resolveKey(keyId, event.workspace_id);
-    if (!(key instanceof crypto.KeyObject) || key.type !== 'public' || key.asymmetricKeyType !== 'ed25519') {
+    const key = resolveKey(keyId, event.workspace_id, alg, event.seq);
+    if (!(key instanceof crypto.KeyObject) || key.type !== 'public' || key.asymmetricKeyType !== suite.keyType) {
       return 'signature_key_unavailable';
     }
-    if (!crypto.verify(null, signatureBytes(body, keyId), key, bytes)) return 'invalid_signature';
+    if (!crypto.verify(null, signatureBytes(body, keyId, alg), key, bytes)) return 'invalid_signature';
   }
   return null;
+}
+
+/** Deny classical event keys unless the host explicitly pins a legacy prefix.
+ * The checkpoint must be independently trusted, and verified by the caller.
+ */
+export function postQuantumEventResolver(resolveKey, { legacyCheckpoint = null } = {}) {
+  if (typeof resolveKey !== 'function') throw new Error('A trusted key resolver is required.');
+  if (legacyCheckpoint !== null) assertReplicaCheckpoint(legacyCheckpoint, legacyCheckpoint.workspace_id);
+  const pin = legacyCheckpoint && { ...legacyCheckpoint };
+  return (keyId, workspaceId, alg, seq) => {
+    if (alg !== 'ML-DSA-87' && !(alg === 'Ed25519' && pin && workspaceId === pin.workspace_id &&
+      Number.isSafeInteger(seq) && seq > 0 && seq <= pin.seq)) return null;
+    return resolveKey(keyId, workspaceId, alg, seq);
+  };
+}
+
+export function assertReplicaCheckpoint(checkpoint, workspaceId) {
+  assertEventWorkspace(workspaceId);
+  if (checkpoint !== null && (!checkpoint || checkpoint.workspace_id !== workspaceId ||
+      !Number.isSafeInteger(checkpoint.seq) || checkpoint.seq < 1 ||
+      typeof checkpoint.hash !== 'string' || checkpoint.hash.length !== 64 ||
+      !hashPattern.test(checkpoint.hash))) throw new Error('Invalid replica checkpoint.');
+}
+
+export function sameReplicaCheckpoint(a, b) {
+  return a === null && b === null || !!a && !!b &&
+    a.workspace_id === b.workspace_id && a.seq === b.seq && a.hash === b.hash;
+}
+
+/** Verify a sealed signed suffix against a locally trusted checkpoint. No writes. */
+export function verifyEventBatch(batch, { workspaceId, after, resolveKey } = {}) {
+  assertReplicaCheckpoint(after, workspaceId);
+  if (typeof resolveKey !== 'function') throw new Error('Replica transfer requires a trusted public-key resolver.');
+  if (!batch || batch.workspace_id !== workspaceId || !Array.isArray(batch.events)) throw new Error('Invalid replica batch.');
+  assertReplicaCheckpoint(batch.after, workspaceId);
+  assertReplicaCheckpoint(batch.end, workspaceId);
+  if (!sameReplicaCheckpoint(batch.after, after)) throw new Error('Replica batch starts at a different checkpoint.');
+  let tail = after;
+  const ids = new Set(), records = [];
+  for (const input of batch.events) {
+    const event = eventDraft(input);
+    const link = eventLink(event);
+    if (event.workspace_id !== workspaceId || event.schema_version !== 2 || link.seq === null ||
+        event.seq !== (tail?.seq ?? 0) + 1 || event.prev_hash !== (tail?.hash ?? null)) {
+      throw new Error('Invalid replica chain link.');
+    }
+    if (ids.has(event.event_id)) throw new Error('Duplicate event_id in replica batch.');
+    const error = signatureError(event, resolveKey);
+    if (error) throw new Error('Replica signature verification failed: ' + error);
+    ids.add(event.event_id);
+    records.push(event);
+    tail = { workspace_id: workspaceId, ...link };
+  }
+  if (!sameReplicaCheckpoint(tail, batch.end)) throw new Error('Replica batch end checkpoint mismatch.');
+  return { checkpoint: tail, records };
 }
 
 // RFC 9162 §2.1.1. The stack holds roots of completed power-of-two subtrees.
@@ -143,13 +222,22 @@ export function eventRange(from, to) {
 }
 
 /** Scan in source order and stop at the first broken record. */
-export async function inspectEventChain(records, { resolveKey, range } = {}) {
+export async function inspectEventChain(records, { resolveKey, range, workspaceId, expectedCheckpoint, requirePostQuantum = false } = {}) {
+  if (typeof requirePostQuantum !== 'boolean') throw new Error('Invalid post-quantum verification policy.');
+  if (requirePostQuantum && typeof resolveKey !== 'function') throw new Error('Post-quantum verification requires a trusted key resolver.');
+  if (expectedCheckpoint !== undefined) {
+    if (!workspaceId || !expectedCheckpoint || expectedCheckpoint.workspace_id !== workspaceId ||
+        !Number.isSafeInteger(expectedCheckpoint.seq) || expectedCheckpoint.seq < 1 ||
+        typeof expectedCheckpoint.hash !== 'string' || expectedCheckpoint.hash.length !== 64 ||
+        !hashPattern.test(expectedCheckpoint.hash)) throw new Error('Invalid trusted event checkpoint.');
+  }
+  let checkpointMatched = false;
   const tails = new Map();
   const totals = { events: 0, legacy: 0, signed: 0, signatures_verified: 0 };
   const merkle = range && merkleAccumulator();
   let leaves = 0;
-  for await (const { event, cursor, file, line, workspaceId, readError } of records) {
-    const workspace = workspaceId ?? event?.workspace_id;
+  for await (const { event, cursor, file, line, workspaceId: recordWorkspaceId, readError } of records) {
+    const workspace = recordWorkspaceId ?? event?.workspace_id;
     const previous = tails.get(workspace);
     const broken = (code) => ({
       ok: false, ...totals, first_break: {
@@ -161,6 +249,7 @@ export async function inspectEventChain(records, { resolveKey, range } = {}) {
       || typeof workspace !== 'string' || !workspacePattern.test(workspace)) return broken('invalid_workspace');
     if (typeof event.event_id !== 'string' || !event.event_id) return broken('invalid_event_id');
     if (event.schema_version === 1) {
+      if (requirePostQuantum) return broken('post_quantum_required');
       if (previous) return broken('legacy_after_chain_start');
       if (chainFields.some((field) => Object.hasOwn(event, field))) return broken('invalid_legacy_record');
       totals.legacy++;
@@ -169,6 +258,7 @@ export async function inspectEventChain(records, { resolveKey, range } = {}) {
       if (event.prev_hash !== (previous?.hash ?? null)) return broken('previous_hash_mismatch');
       if (!hasValidHash(event)) return broken('event_hash_mismatch');
       if (Object.hasOwn(event, 'signature')) {
+        if (requirePostQuantum && event.signature?.alg !== 'ML-DSA-87') return broken('post_quantum_required');
         const error = signatureError(event, resolveKey);
         if (error) return broken(error);
         totals.signed++;
@@ -181,12 +271,24 @@ export async function inspectEventChain(records, { resolveKey, range } = {}) {
         merkle.add(event.event_hash);
         leaves++;
       }
-      tails.set(workspace, { seq: event.seq, hash: sha256(canonicalJson(event)) });
+      const tail = { seq: event.seq, hash: sha256(canonicalJson(event)) };
+      if (expectedCheckpoint && workspace === workspaceId && tail.seq === expectedCheckpoint.seq) {
+        if (tail.hash !== expectedCheckpoint.hash) return broken('checkpoint_mismatch');
+        checkpointMatched = true;
+      }
+      tails.set(workspace, tail);
     } else return broken('unsupported_schema_version');
     totals.events++;
   }
+  if (expectedCheckpoint && !checkpointMatched) {
+    return { ok: false, ...totals, first_break: {
+      code: 'checkpoint_missing', workspace_id: workspaceId, seq: expectedCheckpoint.seq,
+    } };
+  }
+  const tail = workspaceId && tails.get(workspaceId);
   return {
     ok: true, ...totals, first_break: null,
+    ...(workspaceId && { checkpoint: tail ? { workspace_id: workspaceId, ...tail } : null }),
     ...(merkle && { leaves, root: merkle.root() }),
   };
 }

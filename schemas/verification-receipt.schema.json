@@ -6,7 +6,10 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "workspace_id": {
       "$ref": "#/$defs/identifier"
@@ -61,9 +64,9 @@
     },
     "signature": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{86}$",
+      "pattern": "^[A-Za-z0-9_-]+$",
       "minLength": 86,
-      "maxLength": 86
+      "maxLength": 6170
     }
   },
   "required": [
@@ -157,5 +160,29 @@
       ],
       "additionalProperties": false
     }
-  }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "signature": {
+          "minLength": 86,
+          "maxLength": 86
+        }
+      }
+    },
+    {
+      "properties": {
+        "schema_version": {
+          "const": 2
+        },
+        "signature": {
+          "minLength": 6170,
+          "maxLength": 6170
+        }
+      }
+    }
+  ]
 }

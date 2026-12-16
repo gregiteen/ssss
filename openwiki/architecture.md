@@ -188,7 +188,7 @@ without themselves mutating symbolic state:
 
 The CLI dispatches `ssss serve` and `ssss bridge` to separate modules.
 `ssss serve` accepts `POST /v1/operations` or `POST /` and defaults to
-`127.0.0.1:8443`. It optionally checks a bearer token. `ssss bridge` accepts
+`127.0.0.1:8443`. The reference server requires a verified host identity or explicit trusted loopback mode; a bearer token alone is not a principal. `ssss bridge` accepts
 a JSON request or request array from stdin, or reads one JSON request per line
 with `--stream`. Both CLI paths call the compatibility engine. The separate
 `src/http.mjs` helper `createCommandHandler` calls an injected authenticator
@@ -330,3 +330,7 @@ adapters for the §6.7 contracts. See [Registry and portability](concepts/regist
 [Host adapters](integrations/host-adapters.md), and
 [Conformance and testing](operations/conformance-and-testing.md).
 See `scripts/cmd-registry.mjs:1` and `src/kernel.mjs:87`.
+
+## Security changes in 0.16.0
+
+See [Post-quantum event security](operations/post-quantum-security.md) for strict verification, external signers, authenticated replication, and recovery boundaries.

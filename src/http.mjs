@@ -24,7 +24,14 @@ export function createCommandHandler({ kernel, authenticate, parseBody = async (
   return async function handle(request) {
     try {
       const principal = await authenticate(request);
-      const envelope = await parseBody(request);
+      const payload = await parseBody(request);
+      const envelope = payload?.envelope || payload;
+      if (Object.hasOwn(payload || {}, 'principal') || Object.hasOwn(envelope || {}, 'principal')) {
+        return { status: 400, headers: { 'content-type': 'application/json' }, body: { success: false, error: { code: 'invalid_request', message: 'Request-supplied principal is forbidden.' } } };
+      }
+      if (!principal || principal.kind === 'system') {
+        return { status: 401, headers: { 'content-type': 'application/json' }, body: { success: false, error: { code: 'unauthorized', message: 'Verified host identity required.' } } };
+      }
       const response = await kernel.execute(envelope, { principal, request });
       return { status: statusForResponse(response), headers: { 'content-type': 'application/json' }, body: response };
     } catch (error) {

@@ -1,4 +1,4 @@
-# Experimental verification receipts — v1
+# Experimental verification receipts — v1 and v2
 
 This additive, experimental contract represents an attestation about an exact
 subject and assertion. It is not a proof language or a proof checker, does not
@@ -40,6 +40,15 @@ bytes. The verifier rejects unknown versions, malformed values, mismatched
 scope or digests, expired/not-yet-valid receipts, untrusted/revoked keys,
 revoked receipts, and unresolved assumptions.
 
+Version 2 uses the identical ordered fields with schema_version 2 and the
+signing domain `ssss-verification-receipt-v2`. It requires ML-DSA-87 (FIPS 204)
+and exactly 4627 raw signature bytes (6170 unpadded base64url characters).
+The policy encoding is unchanged; its independently pinned canonical DER SPKI
+hash binds the actual key algorithm. Version 1 accepts only Ed25519; version 2
+accepts only ML-DSA-87. `requirePostQuantum: true` rejects v1. The file host
+accepts this option to require ML-DSA event signing and refuse classical receipt
+keys. Existing v1 receipts are not retroactively post-quantum authenticated.
+
 An authentic `verified` outcome means the configured verifier attested to
 that result for the bound evidence kind under the trusted policy. An authentic
 `disproved`, `unknown`, `timeout`, or `unsupported` outcome is not a positive
@@ -72,7 +81,7 @@ Run `npm run test:verification-corpus` on a host with Python 3 and an OpenSSL
 CLI supporting Ed25519 to check the independent Python implementation against
 100 positive and 100 adversarial synthetic vectors. The fixture key derives
 from a public test-only seed; never use it in a real trust store. The corpus
-hash is pinned to detect drift. These are generated fixtures, not a blind
+hash is pinned to detect drift. Run `npm run test:verification-corpus-pq` for 100 positive and 100 adversarial v2 vectors against the independent Python/OpenSSL verifier. This suite uses fresh test-only ML-DSA-87 keys and randomized signatures, so its corpus hash identifies the run rather than a fixed golden file. These are generated fixtures, not a blind
 holdout, proof benchmark or a conformance claim for all hosts.
 
 ## Native verification records (experimental, opt-in)
@@ -175,7 +184,7 @@ State is a versioned JSON object with exactly:
 
 - schema_version: 1; workspace_id; revision (starts at 1 and increments by 1)
 - policies: array of objects containing policy and public_key_der
-  (lowercase hexadecimal Ed25519 DER SPKI public key bytes)
+  (lowercase hexadecimal canonical Ed25519 or ML-DSA-87 DER SPKI public key bytes)
 - revoked_key_hashes, revoked_receipt_hashes, resolved_assumption_hashes:
   strictly sorted unique SHA-256 digests
 

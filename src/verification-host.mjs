@@ -9,6 +9,7 @@ import { withFileLock } from './file-lock.mjs';
 import { writeFileSyncDurable, fsyncDirectory } from './durable-fs.mjs';
 import { FileSystemVfs, bytesHash } from './vfs.mjs';
 import { JsonlEventStore } from './events.mjs';
+import { eventSigner } from './event-chain.mjs';
 import { createKernel } from './kernel.mjs';
 import { validateVerifiedPrincipal } from './authorization.mjs';
 import { isSafeDocumentPath } from './registry.mjs';
@@ -34,9 +35,9 @@ function validateState(s,workspaceId) {
   const policies=new Map();
   for(const entry of s.policies){
     if(!exact(entry,['policy','public_key_der'])||entry.policy?.workspace_id!==workspaceId||
-       typeof entry.public_key_der!=='string'||!/^[a-f0-9]{88}$/.test(entry.public_key_der)) throw new Error('Invalid trust policy entry');
+       typeof entry.public_key_der!=='string'||entry.public_key_der.length > 6000 || entry.public_key_der.length % 2 !== 0 || !/^[a-f0-9]+$/.test(entry.public_key_der)) throw new Error('Invalid trust policy entry');
     const publicKey=crypto.createPublicKey({key:Buffer.from(entry.public_key_der,'hex'),format:'der',type:'spki'});
-    if(verificationKeyHash(publicKey)!==entry.policy.public_key_hash) throw new Error('Public key pin mismatch');
+    if(publicKey.export({format:'der',type:'spki'}).toString('hex')!==entry.public_key_der || verificationKeyHash(publicKey)!==entry.policy.public_key_hash) throw new Error('Public key pin mismatch');
     const hash=verificationPolicyHash(entry.policy);
     if(policies.has(hash)) throw new Error('Duplicate trust policy');
     policies.set(hash,{policy:entry.policy,publicKey});
@@ -62,10 +63,15 @@ function historyPath(hash){return HISTORY+hash.slice(7)+'.json';}
 
 export function createFileVerificationHost(options={}){
   const {root,workspaceId,authorizeMutation,authorizeVerification,authorizeRead,authorizeTrustAdmin,authorizeHistory,
-    clock=()=>new Date().toISOString(),eventSigning,resolveEventKey,resolveBundleImport,lock}=options;
+    clock=()=>new Date().toISOString(),eventSigning,resolveEventKey,resolveBundleImport,lock,requirePostQuantum=false}=options;
   if(typeof root!=='string'||!root||typeof workspaceId!=='string'||!WORKSPACE.test(workspaceId)||workspaceId.length>128||/[\r\n]/.test(workspaceId)||
      ![authorizeMutation,authorizeVerification,authorizeRead,authorizeTrustAdmin,authorizeHistory].every(x=>typeof x==='function'))
     throw new TypeError('Dedicated workspace root and trusted authorization callbacks required');
+  if (typeof requirePostQuantum !== 'boolean') throw new TypeError('Invalid post-quantum policy');
+  if (requirePostQuantum) {
+    if (typeof resolveEventKey !== 'function') throw new Error('Post-quantum host requires ML-DSA-87 event signing and key resolution');
+    eventSigner(eventSigning, { requirePostQuantum: true });
+  }
   const directory=privateDirectory(root);
   const vaultRoot=privateDirectory(path.join(directory,'vault'));
   const eventsRoot=privateDirectory(path.join(directory,'events'));
@@ -79,7 +85,7 @@ export function createFileVerificationHost(options={}){
   if(!bindingStat.isFile()||bindingStat.isSymbolicLink()||fs.readFileSync(bindingPath,'utf8')!==binding)throw new Error('Workspace root binding mismatch');
   const gate=fn=>withFileLock(path.join(directory,'workspace.lock'),fn,lock);
   const vfs=new FileSystemVfs(vaultRoot);
-  const events=new JsonlEventStore(eventsRoot,{signing:eventSigning});
+  const events=new JsonlEventStore(eventsRoot,{signing:eventSigning,requirePostQuantum});
   function readState(){
     const s=fs.lstatSync(statePath,{throwIfNoEntry:false});
     if(!s)return null;
@@ -101,8 +107,8 @@ export function createFileVerificationHost(options={}){
       },
       resolveTrust:async({policyHash,assumptionHashes})=>{
         const entry=current.policies.get(policyHash);
-        if(!entry)return null;
-        return {...entry,key_revoked:current.state.revoked_key_hashes.includes(entry.policy.public_key_hash),
+        if(!entry || (requirePostQuantum && entry.publicKey.asymmetricKeyType !== 'ml-dsa-87'))return null;
+        return {...entry,requirePostQuantum,key_revoked:current.state.revoked_key_hashes.includes(entry.policy.public_key_hash),
           revoked_receipt_hashes:current.state.revoked_receipt_hashes,
           resolved_assumption_hashes:assumptionHashes.filter(h=>current.state.resolved_assumption_hashes.includes(h))};
       }
@@ -167,9 +173,9 @@ export function createFileVerificationHost(options={}){
          selected.options?.workspaceId!==workspaceId||!isDigest(selected.policyHash)||
          !isDigest(selected.assertionHash)||!digestList(selected.assumptionHashes))return denied('missing_trusted_context');
       const entry=current.policies.get(selected.policyHash);
-      if(!entry)return denied('missing_trusted_context');
+      if(!entry || (requirePostQuantum && entry.publicKey.asymmetricKeyType !== 'ml-dsa-87'))return denied('missing_trusted_context');
       const assumptions=[...selected.assumptionHashes];
-      const trust={...entry,expected_policy_hash:selected.policyHash,assertion_hash:selected.assertionHash,
+      const trust={...entry,requirePostQuantum,expected_policy_hash:selected.policyHash,assertion_hash:selected.assertionHash,
         assumption_hashes:assumptions,resolved_assumption_hashes:assumptions.filter(h=>current.state.resolved_assumption_hashes.includes(h)),
         revoked_receipt_hashes:current.state.revoked_receipt_hashes,
         key_revoked:current.state.revoked_key_hashes.includes(entry.policy.public_key_hash),now:clock()};
@@ -240,7 +246,7 @@ export function createFileVerificationHost(options={}){
     return gate(async()=>{
       if(await authorizeHistory({...request,principal,action:'read'})!==true)throw new Error('History forbidden');
       if(await pending())throw new Error('Pending recovery');
-      const integrity=await events.verify({workspaceId,resolveKey:resolveEventKey});
+      const integrity=await events.verify({workspaceId,requirePostQuantum,resolveKey:requirePostQuantum ? (id, workspace, alg, seq) => alg === 'ML-DSA-87' ? resolveEventKey(id, workspace, alg, seq) : null : resolveEventKey});
       if(!integrity.ok)throw new Error('History event chain invalid');
       const records=[];
       for await(const {event} of events.replay({workspaceId})){

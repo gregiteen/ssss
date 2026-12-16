@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import { sha256 } from './event-chain.mjs';
 
-const VERSION = 'ssss-verification-receipt-v1';
+const versions = Object.freeze({ 1: { keyType: 'ed25519', bytes: 64 }, 2: { keyType: 'ml-dsa-87', bytes: 4627 } });
 const HASH = /^sha256:[a-f0-9]{64}$/;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const RESULTS = new Set(['verified', 'disproved', 'unknown', 'timeout', 'unsupported']);
@@ -28,7 +28,7 @@ function time(value) {
   return Number.isFinite(t) && new Date(t).toISOString() === value ? t : NaN;
 }
 function validBody(b) {
-  return exact(b, fields) && b.schema_version === 1 &&
+  return exact(b, fields) && [1, 2].includes(b.schema_version) &&
     [b.workspace_id, b.verifier_id, b.verifier_version, b.key_id].every(id) &&
     [b.subject_hash, b.assertion_hash, b.evidence_hash, b.policy_hash, b.verifier_config_hash].every(hash) &&
     KINDS.has(b.evidence_kind) && RESULTS.has(b.result) &&
@@ -51,20 +51,22 @@ export function verificationPolicyHash(policy) {
 }
 export function verificationReceiptBytes(body) {
   if (!validBody(body)) throw new TypeError('Invalid verification receipt body');
-  return encode(VERSION, fields, body);
+  return encode('ssss-verification-receipt-v' + body.schema_version, fields, body);
 }
 export function verificationKeyHash(publicKey) {
-  if (!(publicKey instanceof crypto.KeyObject) || publicKey.type !== 'public' || publicKey.asymmetricKeyType !== 'ed25519') {
-    throw new TypeError('Expected an Ed25519 public key');
+  if (!(publicKey instanceof crypto.KeyObject) || publicKey.type !== 'public' || !['ed25519', 'ml-dsa-87'].includes(publicKey.asymmetricKeyType)) {
+    throw new TypeError('Expected an Ed25519 or ML-DSA-87 public key');
   }
   return 'sha256:' + sha256(publicKey.export({type:'spki', format:'der'}));
 }
 export function verifyVerificationReceipt(receipt, context) {
   const fail = reason => ({valid:false, accepted:false, reason});
-  if (!receipt || receipt.schema_version !== 1) return fail('unsupported_version');
+  if (!receipt || ![1, 2].includes(receipt.schema_version)) return fail('unsupported_version');
+  const suite = versions[receipt.schema_version];
+  if (context?.requirePostQuantum === true && receipt.schema_version !== 2) return fail('post_quantum_required');
   if (!exact(receipt, [...fields, 'signature'])) return fail('invalid_receipt');
   const {signature, ...body} = receipt;
-  if (!validBody(body) || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return fail('invalid_receipt');
+  if (!validBody(body) || typeof signature !== 'string' || signature.length !== Math.ceil(suite.bytes * 4 / 3) || !/^[A-Za-z0-9_-]+$/.test(signature)) return fail('invalid_receipt');
   const policy = context?.policy;
   if (!validPolicy(policy) || !context || !hash(context.subject_hash) || !hash(context.assertion_hash) ||
       !hash(context.evidence_hash) || !hashList(context.dependency_hashes) || !hashList(context.assumption_hashes) ||
@@ -79,9 +81,9 @@ export function verifyVerificationReceipt(receipt, context) {
   if (time(context.now) < time(body.issued_at) || time(context.now) >= time(body.expires_at)) return fail('stale');
   const bytes = verificationReceiptBytes(body);
   const sig = Buffer.from(signature, 'base64url');
-  if (sig.toString('base64url') !== signature) return fail('invalid_signature');
+  if (sig.length !== suite.bytes || sig.toString('base64url') !== signature) return fail('invalid_signature');
   try {
-    if (verificationKeyHash(context.publicKey) !== policy.public_key_hash) return fail('untrusted_key');
+    if (context.publicKey?.asymmetricKeyType !== suite.keyType || verificationKeyHash(context.publicKey) !== policy.public_key_hash) return fail('untrusted_key');
     if (!crypto.verify(null, bytes, context.publicKey, sig)) return fail('invalid_signature');
   } catch { return fail('untrusted_key'); }
   const receiptHash = 'sha256:' + sha256(Buffer.concat([bytes, sig]));

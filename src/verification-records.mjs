@@ -137,7 +137,7 @@ export function createVerificationContextResolver({withSnapshot}={}) {
     if(!trust || trust.policy?.workspace_id!==scope.workspaceId ||
        trust.policy?.evidence_kind!==evidence.data.evidence_kind ||
        verificationPolicyHash(trust.policy)!==o.policy_hash) throw new Error('Trust policy unavailable or changed');
-    return {policy:trust.policy,publicKey:trust.publicKey,
+    return {policy:trust.policy,publicKey:trust.publicKey,requirePostQuantum:trust.requirePostQuantum,
       key_revoked:trust.key_revoked,revoked_receipt_hashes:trust.revoked_receipt_hashes,
       resolved_assumption_hashes:trust.resolved_assumption_hashes,
       subject_hash:subject.hash,assertion_hash:assertion.hash,evidence_hash:evidence.hash,

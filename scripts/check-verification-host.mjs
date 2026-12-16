@@ -23,14 +23,17 @@ const scope={workspaceId:'w1',subjectPath:'artifacts/subject.md',obligationId:'o
 const data=(kind,id,fields)=>({type:'vi:'+kind,title:id,description:'Synthetic fixture',timestamp:now,record_id:id,workspace_id:'w1',record_version:1,...fields});
 const raw=(name,content)=>serializeDocument({type:'asset',title:name,description:'Fixture',timestamp:now,name,mime_type:'text/plain',encoding:'utf-8'},content);
 const signed=b=>({...b,signature:crypto.sign(null,verificationReceiptBytes(b),privateKey).toString('base64url')});
-async function setup(t){
+async function setup(t, strict=false){
+ const keys=strict?crypto.generateKeyPairSync('ml-dsa-87'):{publicKey,privateKey};
+ const eventKeys=strict?crypto.generateKeyPairSync('ml-dsa-87'):ledger;
+ const selectedPolicy={...policy,public_key_hash:verificationKeyHash(keys.publicKey)};
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ssss-vi-host-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  let readHook=async()=>true, admin=true, history=true;
  const opts={root,workspaceId:'w1',clock:()=>now,authorizeMutation:async()=>true,authorizeVerification:async()=>true,
    authorizeRead:scope=>readHook(scope),authorizeTrustAdmin:async()=>admin,authorizeHistory:async()=>history,
-   eventSigning:{keyId:'fixture-ledger',privateKey:ledger.privateKey},
-   resolveEventKey:(id,workspace)=>id==='fixture-ledger'&&workspace==='w1'?ledger.publicKey:null};
+   requirePostQuantum:strict,eventSigning:{keyId:'fixture-ledger',privateKey:eventKeys.privateKey},
+   resolveEventKey:(id,workspace)=>id==='fixture-ledger'&&workspace==='w1'?eventKeys.publicKey:null};
  const host=createFileVerificationHost(opts);
  let seq=0;
  const put=async(ref,content,instance=host)=>{const result=await instance.execute({type:'operation',workspace_id:'w1',path:ref,
@@ -44,15 +47,15 @@ async function setup(t){
  const assumption=await record('assumption','a1',{statement:'Synthetic assumption'});
  const d=await record('dependency','d1',{artifact_ref:dep.ref,artifact_hash:dep.hash,dependencies:[]});
  const o=await record('obligation','o1',{assertion_ref:a.ref,assertion_hash:a.hash,evidence_ref:e.ref,evidence_hash:e.hash,
-    policy_hash:verificationPolicyHash(policy),assumptions:[assumption],dependencies:[d]});
- const state={schema_version:1,workspace_id:'w1',revision:1,policies:[{policy,public_key_der:publicKey.export({format:'der',type:'spki'}).toString('hex')}],
+    policy_hash:verificationPolicyHash(selectedPolicy),assumptions:[assumption],dependencies:[d]});
+ const state={schema_version:1,workspace_id:'w1',revision:1,policies:[{policy:selectedPolicy,public_key_der:keys.publicKey.export({format:'der',type:'spki'}).toString('hex')}],
   revoked_key_hashes:[],revoked_receipt_hashes:[],resolved_assumption_hashes:[assumption.hash]};
  await host.replaceTrustState(state,{principal});
- const body={schema_version:1,workspace_id:'w1',subject_hash:subject.hash,assertion_hash:a.hash,evidence_hash:e.hash,evidence_kind:'formal',
-   dependency_hashes:[d.hash,o.hash].sort(),assumption_hashes:[assumption.hash],policy_hash:verificationPolicyHash(policy),
+ const body={schema_version:strict?2:1,workspace_id:'w1',subject_hash:subject.hash,assertion_hash:a.hash,evidence_hash:e.hash,evidence_kind:'formal',
+   dependency_hashes:[d.hash,o.hash].sort(),assumption_hashes:[assumption.hash],policy_hash:verificationPolicyHash(selectedPolicy),
    verifier_id:policy.verifier_id,verifier_version:policy.verifier_version,verifier_config_hash:policy.verifier_config_hash,key_id:policy.key_id,
    result:'verified',issued_at:'2026-12-12T00:00:00.000Z',expires_at:'2026-12-13T00:00:00.000Z'};
- return {root,opts,host,body,receipt:signed(body),state,put,dep,setRead:f=>{readHook=f;},setAdmin:v=>{admin=v;},setHistory:v=>{history=v;}};
+ return {root,opts,host,body,receipt:{...body,signature:crypto.sign(null,verificationReceiptBytes(body),keys.privateKey).toString('base64url')},state,put,dep,setRead:f=>{readHook=f;},setAdmin:v=>{admin=v;},setHistory:v=>{history=v;}};
 }
 test('durable trust and idempotent receipt history survive reopening; verification is read-only',async t=>{
  const f=await setup(t);
@@ -202,4 +205,17 @@ test('file host serializes import against a second instance trust administrator'
  try{await new Promise(r=>setTimeout(r,40));assert.equal(finished,false);}finally{release();}
  const result=await importing;assert.equal(result.imported?.ok,true,JSON.stringify(result));assert.equal(result.committed,2);
  await revoking;assert.equal((await host.importBundle(b.input,{intentId:'install',principal})).reason,'revoked');
+});
+
+
+test('strict file host persists ML-DSA-87 trust and signs its receipt history',async t=>{
+ const f=await setup(t,true);
+ assert.equal((await f.host.verifyReceipt(f.receipt,scope,{principal})).accepted,true);
+ assert.equal((await f.host.verifyReceipt({...f.receipt,schema_version:1},scope,{principal})).accepted,false);
+ assert.equal((await f.host.recordReceipt(f.receipt,scope,{principal})).recorded,true);
+ const reopened=createFileVerificationHost(f.opts);
+ const history=await reopened.readHistory(scope,{principal});
+ assert.equal(history.chain_integrity,true);
+ assert.equal(history.records.length,1);
+ assert.equal(history.records[0].receipt.schema_version,2);
 });

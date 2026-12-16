@@ -1,6 +1,6 @@
 {
   "name": "@gregiteen/ssss-cli",
-  "version": "0.15.3",
+  "version": "0.16.0",
   "description": "CLI tools and the reference engine for the Structured Semantic Syntax System",
   "main": "src/engine.mjs",
   "exports": {
@@ -28,6 +28,9 @@
     "./projections": "./src/projections.mjs",
     "./ui": "./src/ui.mjs",
     "./http": "./src/http.mjs",
+    "./replica-http": "./src/replica-http.mjs",
+    "./state-recovery": "./src/state-recovery.mjs",
+    "./recovery-store": "./src/recovery-store.mjs",
     "./guard": "./src/guard.mjs",
     "./verification-receipt": "./src/verification-receipt.mjs",
     "./verification-records": "./src/verification-records.mjs",
@@ -49,7 +52,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=24.6.0"
   },
   "files": [
     "src",
@@ -70,7 +73,9 @@
     "conformance": "node ./scripts/conformance.mjs conformance",
     "test:formal-toolchain": "node ./scripts/check-formal-toolchain.mjs",
     "test:verification-corpus": "node ./scripts/check-verification-receipt-corpus.mjs",
-    "test": "node ./scripts/conformance.mjs conformance --engine && node ./scripts/check-conformance-cwd-independence.mjs && node ./scripts/check-events-streaming.mjs && node ./scripts/check-event-indexes.mjs && node --test ./scripts/check-event-chain.mjs ./scripts/check-verification-receipt.mjs ./scripts/check-verification-records.mjs ./scripts/check-verification-host.mjs ./scripts/check-proof-carrying-bundle.mjs && node ./scripts/check-frontmatter.mjs && node ./scripts/check-commit-durability.mjs && node ./scripts/check-public-repo.mjs"
+    "test:verification-corpus-pq": "node ./scripts/check-verification-receipt-corpus.mjs --pq",
+    "test": "node ./scripts/conformance.mjs conformance --engine && node ./scripts/check-conformance-cwd-independence.mjs && node ./scripts/check-events-streaming.mjs && node ./scripts/check-event-indexes.mjs && node --test ./scripts/check-event-chain.mjs ./scripts/check-verification-receipt.mjs ./scripts/check-verification-records.mjs ./scripts/check-verification-host.mjs ./scripts/check-proof-carrying-bundle.mjs ./scripts/check-principal-guard.mjs && node ./scripts/check-frontmatter.mjs && node ./scripts/check-commit-durability.mjs && node ./scripts/check-public-repo.mjs",
+    "prepublishOnly": "npm test && npm run test:verification-corpus && npm run test:verification-corpus-pq"
   },
   "keywords": [
     "ssss",

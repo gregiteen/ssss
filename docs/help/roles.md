@@ -1,8 +1,6 @@
 # Security roles & RBAC (spec §5.4 security_role, §6.3 Stage 5.5)
 
-Every write goes through Stage 5.5 — Granular Authorization — after content
-validation and before commit. It's fail-closed: a write with no verified
-`actor.role` is denied, never silently promoted to a default role.
+Every kernel mutation requires a host-verified principal (§6.6). Network hosts must derive identity from trusted authentication, never from request JSON or a claimed `actor.role`. The legacy role table below applies only to trusted local compatibility callers. The reference CLI HTTP server requires explicit `--trusted-local` and loopback access; it rejects request-supplied principals. For new engine integrations use `strictPrincipal: true` with a host-controlled `verifyPrincipal` callback.
 
 ## The `security_role` primitive
 
@@ -44,7 +42,7 @@ document type.
 |---|---|
 | `"system"` | Unconditional bypass. Used by trusted internal callers (the provisioning pipeline stamps every generated envelope this way — see `ssss help provisioning`). Not data-driven; don't expect a `roles/system/ROLE.md`. |
 | `"admin"` | Hardcoded `write:*`/`read:*`, regardless of `roles/admin/ROLE.md`'s content (a file there can only add to this, never restrict it). |
-| *(absent)* | **Denied.** A host that exposes the Operation Contract to untrusted clients MUST overwrite `actor` with verified session identity before the envelope reaches the engine (spec §6.3 Stage 3). A missing `actor.role` is not a default — it's an authorization failure. |
+| *(absent)* | **Denied.** A host exposing the Operation Contract to untrusted clients MUST supply a separately authenticated principal (spec §6.6), not trust the legacy actor field. A missing `actor.role` is not a default — it's an authorization failure. |
 
 Any other role name is resolved by reading `roles/<role>/ROLE.md` from the
 target vault at write time. No file there means zero permissions.

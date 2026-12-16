@@ -1,4 +1,4 @@
-"""Independent fixture verifier using Python stdlib and OpenSSL Ed25519.
+"""Independent fixture verifier using Python stdlib and OpenSSL Ed25519 and ML-DSA-87.
 Consumes only synthetic test vectors. Never use this harness as an authorization boundary.
 """
 import base64
@@ -55,7 +55,10 @@ def accepted(r, c, directory, openssl):
     try:
         if not isinstance(r, dict) or set(r) != set(RECEIPT_FIELDS) | {'signature'}:
             return False
-        if type(r['schema_version']) not in (int, float) or r['schema_version'] != 1:
+        if type(r['schema_version']) not in (int, float) or r['schema_version'] not in (1, 2):
+            return False
+        version = int(r['schema_version'])
+        if c.get('requirePostQuantum') is True and version != 2:
             return False
         p = c['policy']
         if not isinstance(p, dict) or set(p) != set(POLICY_FIELDS):
@@ -89,7 +92,7 @@ def accepted(r, c, directory, openssl):
             return False
         if not set(r['assumption_hashes']).issubset(c['resolved_assumption_hashes']):
             return False
-        if not match(r'[A-Za-z0-9_-]{86}', r['signature']):
+        if not match(r'[A-Za-z0-9_-]{86}' if version == 1 else r'[A-Za-z0-9_-]{6170}', r['signature']):
             return False
         sig = base64.urlsafe_b64decode(r['signature'] + '==')
         if base64.urlsafe_b64encode(sig).decode().rstrip('=') != r['signature']:
@@ -97,10 +100,12 @@ def accepted(r, c, directory, openssl):
         pub = bytes.fromhex(c['public_key_der'])
         if digest(pub) != p['public_key_hash']:
             return False
-        # Strict DER SPKI for an RFC 8410 Ed25519 key (no algorithm parameters).
-        if len(pub) != 44 or pub[:12] != bytes.fromhex('302a300506032b6570032100'):
+        # Canonical DER SPKI, exact algorithm OID and public-key size.
+        prefix, length = (('302a300506032b6570032100', 44) if version == 1 else
+                          ('30820a32300b060960864801650304031303820a2100', 2614))
+        if len(pub) != length or not pub.startswith(bytes.fromhex(prefix)):
             return False
-        data = encode('ssss-verification-receipt-v1', RECEIPT_FIELDS, r)
+        data = encode('ssss-verification-receipt-v' + str(version), RECEIPT_FIELDS, r)
         if digest(data + sig) in c['revoked_receipt_hashes']:
             return False
         for name, value in [('pub.der', pub), ('body', data), ('sig', sig)]:

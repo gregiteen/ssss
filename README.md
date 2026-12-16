@@ -26,7 +26,7 @@ npm install -g @gregiteen/ssss-cli      # the `ssss` command
 npm install @gregiteen/ssss-cli
 ```
 
-Requires Node 18+. No runtime dependencies.
+Requires Node 24.6 or later. Post-quantum replica TLS additionally requires runtime support for X25519MLKEM768 and ML-DSA-87 (tested on Node 26). No runtime dependencies.
 
 ## Start a new project
 
@@ -89,7 +89,7 @@ Library subpaths: `@gregiteen/ssss-cli/kernel`, `/vfs`, `/identity`, `/authoriza
 | `ssss provision <bundle>` | Plan an install: params + link integrity → envelopes (§17). |
 | `ssss import <bundle>` | Replay a bundle/plan into a vault via the engine (idempotent). |
 | `ssss upgrade <bundle>` | Upgrade an installed vault to a new bundle version via structural patches (§17.4). |
-| `ssss serve [options]` | Start the reference HTTP server for operations (§6.8). |
+| `ssss serve --trusted-local [options]` | Start the trusted-loopback development server (§6.8); network hosts must authenticate independently. |
 | `ssss bridge [options]` | Execute operations over stdin/stdout JSON (§6.8). |
 | `ssss semantic <vault>` | Build or query a deterministic, privacy-safe semantic index (§11.9). |
 | `ssss autolink [dir]` | Generate OKF wiki-links across a vault. |

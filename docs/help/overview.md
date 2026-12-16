@@ -33,6 +33,6 @@ vault ──export──▶ .ucw bundle ──provision──▶ envelope plan �
 ## Commands
 
 Run `ssss help <topic>` for any of:
-`autolink`, `bundle`, `concurrency`, `conformance`, `event-recovery`, `export`, `import`, `leases`, `overview`, `portability`, `provision`, `provisioning`, `roles`, `runtime`, `scaffold`, `schema`, `semantic`.
+`autolink`, `bundle`, `concurrency`, `conformance`, `event-recovery`, `export`, `import`, `leases`, `overview`, `portability`, `provision`, `provisioning`, `roles`, `runtime`, `scaffold`, `schema`, `semantic`, `verification-receipts`.
 
 Run `ssss <command> --help` for: `adapter`, `bridge`, `events`, `export`, `help`, `import`, `inspect`, `migrate`, `new`, `primitive`, `provision`, `registry`, `schema`, `semantic`, `serve`, `upgrade`, `validate`.

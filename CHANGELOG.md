@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-15
+### Added
+- Native ML-DSA-87 event signing, strict signing and verification policies, and trusted historical migration checkpoints.
+- ML-KEM-1024 recovery key envelopes, AES-256-GCM encrypted snapshots, isolated filesystem restoration and signed replica recovery.
+- Verification receipt v2 with ML-DSA-87, strict host policy and independent Python/OpenSSL adversarial corpus.
+
+### Behavior changes hosts should check
+- Minimum Node.js version is now 24.6; post-quantum replica TLS requires compatible OpenSSL support (validated on Node 26).
+- External event signers can retain private keys outside SSSS; signatures are independently verified before append, including async providers.
+- Strict event verification rejects legacy v1 prefixes even when a valid signed v2 suffix follows. Explicit migration inspection is separate.
+- Replica HTTPS requires TLS 1.3, X25519MLKEM768 and ML-DSA-87 handshake signatures; provision a separately trusted PQ certificate chain and a compatible runtime before enabling it.
+- Recovery stores require a 32-byte key unless plaintext legacy mode is explicitly selected. Existing event and receipt history remains readable but is not retroactively post-quantum authenticated.
+- Consumers must provision keys and explicitly enforce strict policies before claiming post-quantum protection. Live vault encryption and fleet migration are not implied by this release.
+
 ## [0.15.3] - 2026-12-14
 ### Added
 - 

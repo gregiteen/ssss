@@ -54,10 +54,97 @@ export function legacyRoleCapabilities(permissions, registrySet) {
   return [...capabilities];
 }
 
-function legacyPrincipal(envelope, vaultRoot, callOptions = {}, registrySet = null) {
+const VALID_PRINCIPAL_KINDS = new Set(['human', 'agent', 'service', 'system']);
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isUnsafeActorShape(actor) {
+  if (!actor || typeof actor !== 'object' || Array.isArray(actor)) return true;
+  const proto = Object.getPrototypeOf(actor);
+  if (proto !== Object.prototype && proto !== null) return true;
+  for (const key of Object.getOwnPropertyNames(actor)) {
+    if (FORBIDDEN_KEYS.has(key)) return true;
+  }
+  if (!Object.hasOwn(actor, 'role') || typeof actor.role !== 'string' || !actor.role) return true;
+  if (FORBIDDEN_KEYS.has(actor.role)) return true;
+  return false;
+}
+
+/**
+ * Create a host-side principal verifier using private object-identity bindings.
+ * Only actors returned by bindActor are recognized; reflected properties,
+ * copies and proxies cannot manufacture a binding. A wildcard capability
+ * does not imply system identity. Workspace scope must be granted explicitly.
+ */
+export function createHostPrincipalVerifier(grants = {}) {
+  const boundActors = new WeakMap();
+  const grantMap = new Map();
+  if (grants && typeof grants === 'object') {
+    for (const principalId of Object.keys(grants)) {
+      if (!principalId || FORBIDDEN_KEYS.has(principalId)) continue;
+      const entry = grants[principalId];
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.kind !== undefined && !VALID_PRINCIPAL_KINDS.has(entry.kind)) {
+        throw new Error(`Invalid principal kind '${entry.kind}' for grant '${principalId}'.`);
+      }
+      const capabilities = Array.isArray(entry.capabilities)
+        ? entry.capabilities.filter((cap) => typeof cap === 'string')
+        : [];
+      const workspaceIds = Array.isArray(entry.workspaceIds)
+        ? entry.workspaceIds.filter((ws) => typeof ws === 'string')
+        : [];
+      const authentication = entry.authentication && typeof entry.authentication.provider === 'string'
+        ? { ...entry.authentication }
+        : { provider: 'host-principal-verifier', assurance: 'verified' };
+      grantMap.set(principalId, {
+        id: typeof entry.id === 'string' && entry.id ? entry.id : principalId,
+        kind: entry.kind,
+        workspaceIds,
+        capabilities,
+        authentication,
+      });
+    }
+  }
+
+  function bindActor(principalId) {
+    if (typeof principalId !== 'string' || !principalId || FORBIDDEN_KEYS.has(principalId)) {
+      throw new Error('bindActor requires a valid non-empty principalId.');
+    }
+    const actor = { id: principalId };
+    boundActors.set(actor, principalId);
+    return Object.freeze(actor);
+  }
+
+  function verifyPrincipal(envelope) {
+    const actor = envelope?.actor;
+    if (!actor || typeof actor !== 'object') return null;
+    const principalId = boundActors.get(actor);
+    if (typeof principalId !== 'string' || !grantMap.has(principalId)) return null;
+    if (Object.hasOwn(actor, 'id') && actor.id !== principalId) return null;
+    const grant = grantMap.get(principalId);
+    const capabilities = [...grant.capabilities];
+    const workspaceIds = [...grant.workspaceIds];
+    const kind = grant.kind ?? 'service';
+    return {
+      id: grant.id,
+      kind,
+      workspaceIds,
+      capabilities,
+      authentication: { ...grant.authentication },
+    };
+  }
+
+  return { verifyPrincipal, bindActor };
+}
+
+function legacyPrincipal(envelope, vaultRoot, callOptions = {}, registrySet = null, opts = {}) {
   if (callOptions.principal) return callOptions.principal;
-  const role = envelope.actor?.role;
-  if (!role) return null;
+  if (isUnsafeActorShape(envelope?.actor)) return null;
+  const role = envelope.actor.role;
+  const allowLegacySystemWildcard = opts.allowLegacySystemWildcard !== false;
+  const normalizedRole = role.toLowerCase();
+  if (!allowLegacySystemWildcard && (normalizedRole === 'system' || normalizedRole === 'admin')) {
+    return null;
+  }
   let capabilities = [];
   let kind = 'human';
   if (role === 'system') { kind = 'system'; capabilities = ['*:*']; }
@@ -106,6 +193,11 @@ class LegacyLeaseAdapter {
 }
 
 export function createEngine(options = {}) {
+  const strictPrincipal = Boolean(options.strictPrincipal);
+  const allowLegacySystemWildcard = options.allowLegacySystemWildcard !== false;
+  if (strictPrincipal && typeof options.verifyPrincipal !== 'function') {
+    throw new Error('createEngine with strictPrincipal: true requires a verifyPrincipal function.');
+  }
   // `registryNames` scopes the load to specific extension namespaces: a registry
   // directory may hold unrelated product extensions that collide by name (§5.6).
   const registrySet = options.registrySet
@@ -121,7 +213,7 @@ export function createEngine(options = {}) {
       const open = { createRoot: !dryRun };
       kernels.set(key, createKernel({
         vfs: new FileSystemVfs(vaultRoot, open),
-        eventStore: new JsonlEventStore(eventRoot, { ...open, signing: options.eventSigning }),
+        eventStore: new JsonlEventStore(eventRoot, { ...open, signing: options.eventSigning, requirePostQuantum: options.requirePostQuantumEvents }),
         leaseStore: legacyLease,
         validator,
       }));
@@ -131,9 +223,11 @@ export function createEngine(options = {}) {
 
   return {
     async processOperation(envelope, vaultRoot, callOptions = {}) {
-      const principal = options.verifyPrincipal
+      const principal = strictPrincipal
         ? await options.verifyPrincipal(envelope, callOptions)
-        : legacyPrincipal(envelope, vaultRoot, callOptions, registrySet);
+        : typeof options.verifyPrincipal === 'function'
+          ? await options.verifyPrincipal(envelope, callOptions)
+          : legacyPrincipal(envelope, vaultRoot, callOptions, registrySet, { allowLegacySystemWildcard });
       const response = await bound(vaultRoot, callOptions.eventLogDir, Boolean(envelope.dry_run)).execute(envelope, {
         ...callOptions,
         principal,

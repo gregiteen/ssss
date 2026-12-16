@@ -203,7 +203,8 @@ function childScript(vault, envelope, mode) {
     '  async append(event) {',
     "    if (mode === 'before') process.kill(process.pid, 'SIGKILL');",
     "    if (mode === 'after') { await real.append(event); process.kill(process.pid, 'SIGKILL'); }",
-    "    if (mode === 'hang') { console.log('READY'); await new Promise(() => {}); }",
+    // An unresolved Promise alone does not keep Node's event loop alive.
+    "    if (mode === 'hang') { setInterval(() => {}, 1000); console.log('READY'); await new Promise(() => {}); }",
     '    return real.append(event);',
     '  },',
     '};',
@@ -311,7 +312,8 @@ async function checkRecoveryTriggers(root) {
   check('recovery skips an intent whose writer is alive',
     whileAlive.length === 1 && whileAlive[0].outcome === 'in_flight' && untouched, JSON.stringify(whileAlive));
   check('recovery rolls back the same intent once its writer is killed',
-    signal === 'SIGKILL' && afterKill[0]?.outcome === 'rolled_back' && read(live, 'rules/live.md') === before, JSON.stringify(afterKill));
+    signal === 'SIGKILL' && afterKill[0]?.outcome === 'rolled_back' && read(live, 'rules/live.md') === before,
+    JSON.stringify({ signal, outcomes: afterKill, restored: read(live, 'rules/live.md') === before }));
 
   // A document changed outside the kernel after a crash is reported, not overwritten.
   const external = path.join(root, 'external');

@@ -7,6 +7,7 @@ import { fsyncDirectory, resolveStorageRoot, writeFileSyncDurable } from './dura
 import {
   assertEventWorkspace, eventDraft, eventLink, eventRange, eventSigner,
   hashPattern, inspectEventChain, invalidTail, sealEvent, sha256,
+  assertReplicaCheckpoint, sameReplicaCheckpoint, verifyEventBatch,
 } from './event-chain.mjs';
 
 // UUIDv5 namespace for event ids derived from idempotency keys.
@@ -56,17 +57,102 @@ export function createCanonicalEvent(input, options = {}) {
 
 const keyId = (workspaceId, idempotencyKey) => JSON.stringify([workspaceId, idempotencyKey]);
 
+/** Read-only comparison of two verified workspace snapshots. Never elects a writer or merges forks. */
+export async function compareEventReplicas(left, right, { workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum = false } = {}) {
+  assertEventWorkspace(workspaceId);
+  const options = { workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum };
+  const [a, b] = await Promise.all([left.verify(options), right.verify(options)]);
+  const base = { workspace_id: workspaceId, left: a, right: b };
+  if (!a.ok || !b.ok) return { ...base, ok: false, relation: 'invalid' };
+  // The v2 genesis does not commit to a legacy prefix; equality cannot be established.
+  if (a.legacy || b.legacy) return { ...base, ok: false, relation: 'legacy_unanchored' };
+  const x = a.checkpoint, y = b.checkpoint;
+  const xSeq = x?.seq ?? 0, ySeq = y?.seq ?? 0;
+  if (xSeq === ySeq) {
+    const equal = x?.hash === y?.hash;
+    return { ...base, ok: equal, relation: equal ? 'equal' : 'diverged' };
+  }
+  const leftBehind = xSeq < ySeq;
+  const shorter = leftBehind ? x : y;
+  const longer = leftBehind ? y : x;
+  const relation = leftBehind ? 'left_behind' : 'right_behind';
+  // A strictly empty chain has no history to conflict with.
+  if (!shorter) return { ...base, ok: true, relation, missing_events: longer.seq };
+  const checked = await (leftBehind ? right : left).verify({ workspaceId, resolveKey, expectedCheckpoint: shorter, requirePostQuantum });
+  if (!checked.ok) {
+    // Verify the original longer head again before attributing the mismatch to a fork.
+    if (checked.first_break?.code === 'checkpoint_mismatch') {
+      const stable = await (leftBehind ? right : left).verify({ workspaceId, resolveKey, expectedCheckpoint: longer, requirePostQuantum });
+      if (stable.ok && stable.checkpoint?.hash === longer.hash) return { ...base, ok: false, relation: 'diverged' };
+      return { ...base, ok: false, relation: 'changed_during_comparison' };
+    }
+    return { ...base, ok: false, relation: 'changed_during_comparison', recheck: checked };
+  }
+  if (checked.legacy || checked.checkpoint?.hash !== longer.hash || checked.checkpoint?.seq !== longer.seq) {
+    return { ...base, ok: false, relation: 'changed_during_comparison' };
+  }
+  return { ...base, ok: true, relation, missing_events: longer.seq - shorter.seq };
+}
+
+export { verifyEventBatch };
+export const externalEventSigningVersion = 1;
+// Trusted host transactions spanning verification and append use a separate lock.
+export { withFileLock as withEventHostLock };
+export { postQuantumEventResolver } from './event-chain.mjs';
+
+/** Export a bounded signed suffix from a verified source, preserving original records. */
+export async function exportEventBatch(store, { workspaceId, after = null, limit = 100, resolveKey, maxBytes = Infinity } = {}) {
+  assertReplicaCheckpoint(after, workspaceId);
+  if (typeof resolveKey !== 'function') throw new Error('Replica transfer requires a trusted public-key resolver.');
+  if (!Number.isSafeInteger(limit) || limit < 1 || (maxBytes !== Infinity && (!Number.isSafeInteger(maxBytes) || maxBytes < 1))) throw new Error('Invalid replica batch limit.');
+  const report = await store.verify({ workspaceId, resolveKey, expectedCheckpoint: after ?? undefined });
+  if (!report.ok || report.legacy) throw new Error('Source replica is invalid or has an unanchored legacy prefix.');
+  const events = [];
+  let eventBytes = 0, byteLimited = false;
+  const start = after?.seq ?? 0, target = report.checkpoint?.seq ?? 0;
+  for await (const { event } of store.replay({ workspaceId })) {
+    if (event.seq <= start) continue;
+    if (event.seq > target || events.length >= limit) break;
+    const end = { workspace_id: workspaceId, ...eventLink(event) };
+    const nextBytes = eventBytes + Buffer.byteLength(JSON.stringify(event)) + (events.length ? 1 : 0);
+    const overhead = Buffer.byteLength(JSON.stringify({ workspace_id: workspaceId, after, end, events: [], more: false }));
+    if (nextBytes + overhead > maxBytes) {
+      if (!events.length) throw Object.assign(new Error('Replica record exceeds batch byte limit.'), { code: 'batch_too_large' });
+      byteLimited = true;
+      break;
+    }
+    eventBytes = nextBytes;
+    events.push(event);
+  }
+  if (!byteLimited && events.length !== Math.min(limit, target - start)) throw new Error('Source changed during replica export.');
+  const end = events.length ? { workspace_id: workspaceId, ...eventLink(events.at(-1)) } : after;
+  const batch = { workspace_id: workspaceId, after, end, events };
+  verifyEventBatch(batch, { workspaceId, after, resolveKey });
+  // Recheck the actual exported head on the source and require the originally observed tip.
+  const stable = await store.verify({ workspaceId, resolveKey, expectedCheckpoint: end ?? undefined });
+  if (!stable.ok || stable.legacy || !sameReplicaCheckpoint(stable.checkpoint, report.checkpoint)) {
+    throw new Error('Source changed during replica export.');
+  }
+  return { ...batch, more: (end?.seq ?? 0) < target };
+}
+
 export class MemoryEventStore {
   #events = [];
   #ids = new Set();
   #keys = new Map();
   #tails = new Map();
   #sign;
-  constructor({ signing } = {}) { this.#sign = eventSigner(signing); }
+  #appendQueue = Promise.resolve();
+  constructor({ signing, requirePostQuantum = false } = {}) { this.#sign = eventSigner(signing, { requirePostQuantum }); }
   async append(event) {
-    event = eventDraft(event);
+    const draft = eventDraft(event);
+    const pending = this.#appendQueue.then(() => this.#appendDraft(draft));
+    this.#appendQueue = pending.catch(() => {});
+    return pending;
+  }
+  async #appendDraft(event) {
     if (this.#ids.has(event.event_id)) throw new Error(`Duplicate event_id '${event.event_id}'.`);
-    const frozen = sealEvent(event, this.#tails.get(event.workspace_id), this.#sign);
+    const frozen = await sealEvent(event, this.#tails.get(event.workspace_id), this.#sign);
     const tail = eventLink(frozen);
     const result = structuredClone(frozen);
     this.#events.push(frozen);
@@ -89,13 +175,13 @@ export class MemoryEventStore {
       yield { cursor: index + 1, event: structuredClone(event) };
     }
   }
-  verify({ workspaceId, resolveKey } = {}) {
+  verify({ workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum = false } = {}) {
     if (workspaceId !== undefined) assertEventWorkspace(workspaceId);
-    return inspectEventChain(this.replay({ workspaceId }), { resolveKey });
+    return inspectEventChain(this.replay({ workspaceId }), { workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum });
   }
-  merkleRoot({ workspaceId = 'default', from, to, resolveKey } = {}) {
+  merkleRoot({ workspaceId = 'default', from, to, resolveKey, expectedCheckpoint, requirePostQuantum = false } = {}) {
     assertEventWorkspace(workspaceId);
-    return inspectEventChain(this.replay({ workspaceId }), { resolveKey, range: eventRange(from, to) });
+    return inspectEventChain(this.replay({ workspaceId }), { workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum, range: eventRange(from, to) });
   }
   async size() { return this.#events.length; }
 }
@@ -319,8 +405,10 @@ export class JsonlEventStore {
   // Closed archives and the append-only live cursor are cached separately.
   #indexes = new Map();
   #sign;
+  #replicaOnly;
   constructor(root, options = {}) {
-    this.#sign = eventSigner(options.signing);
+    this.#replicaOnly = options.replicaOnly === true;
+    this.#sign = eventSigner(options.signing, { requirePostQuantum: options.requirePostQuantum });
     this.root = resolveStorageRoot(root, options.createRoot !== false);
     this.lockOptions = options.lock || {};
     // Rotation cap in bytes per live log (SSSS_EVENT_MAX_BYTES, default 32 MiB,
@@ -500,11 +588,32 @@ export class JsonlEventStore {
     return null;
   }
   async append(event) {
+    if (this.#replicaOnly) throw new Error('Replica-only store does not accept local writes.');
     event = eventDraft(event);
     const file = this.#file(event.workspace_id);
     return withFileLock(`${file}.lock`, () => this.#appendLocked(file, event), this.lockOptions);
   }
-  async #appendLocked(file, event) {
+  /** Append original signed records to an isolated archive mirror, not a live application vault. */
+  async appendReplicaBatch(batch, { workspaceId, resolveKey } = {}) {
+    if (!this.#replicaOnly) throw new Error('Replica import requires a replica-only store.');
+    const file = this.#file(workspaceId);
+    const input = structuredClone(batch);
+    return withFileLock(file + '.lock', async () => {
+      const report = await this.verify({ workspaceId, resolveKey });
+      if (!report.ok || report.legacy) throw new Error('Local replica is invalid or has an unanchored legacy prefix.');
+      const { records, checkpoint } = verifyEventBatch(input, { workspaceId, after: report.checkpoint, resolveKey });
+      const state = this.#index(file, false);
+      const ids = new Set([...state.ids, ...(state.live?.ids || [])]);
+      for (const record of records) {
+        if (ids.has(record.event_id)) throw new Error('Duplicate event_id in replica history.');
+        ids.add(record.event_id);
+      }
+      for (const record of records) await this.#appendLocked(file, record, true);
+      return { checkpoint, appended: records.length };
+    }, this.lockOptions);
+  }
+
+  async #appendLocked(file, event, sealed = false) {
     const state = this.#index(file, true);
     if (state.live?.workspaceId && state.live.workspaceId !== event.workspace_id) {
       throw new Error('Event workspace name collides with a rotated segment.');
@@ -512,7 +621,11 @@ export class JsonlEventStore {
     if (state.ids.has(event.event_id) || state.live?.ids.has(event.event_id)) throw new Error(`Duplicate event_id '${event.event_id}'.`);
     const tail = combineTails(state.archiveTail, state.live?.tail);
     if (tail?.seq === null) this.#indexes.delete(file);
-    event = sealEvent(event, tail, this.#sign);
+    if (sealed) {
+      if (tail?.seq === null || event.seq !== (tail?.seq ?? 0) + 1 || event.prev_hash !== (tail?.hash ?? null)) {
+        throw new Error('Replica chain changed before append.');
+      }
+    } else event = await sealEvent(event, tail, this.#sign);
     const nextTail = eventLink(event);
     // Rotate before writing so the live log never exceeds the cap by more than
     // a single line. Safe under the append lock: no other writer is mid-append.
@@ -670,12 +783,12 @@ export class JsonlEventStore {
     throw new Error('Event log changed during verification.');
   }
 
-  verify({ workspaceId, resolveKey } = {}) {
-    return this.#inspect(workspaceId, { resolveKey });
+  verify({ workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum = false } = {}) {
+    return this.#inspect(workspaceId, { workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum });
   }
 
-  merkleRoot({ workspaceId = 'default', from, to, resolveKey } = {}) {
-    return this.#inspect(workspaceId, { resolveKey, range: eventRange(from, to) });
+  merkleRoot({ workspaceId = 'default', from, to, resolveKey, expectedCheckpoint, requirePostQuantum = false } = {}) {
+    return this.#inspect(workspaceId, { workspaceId, resolveKey, expectedCheckpoint, requirePostQuantum, range: eventRange(from, to) });
   }
 }
 

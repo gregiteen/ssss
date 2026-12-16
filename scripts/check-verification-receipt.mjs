@@ -109,3 +109,20 @@ test('canonical receipt identifiers and digests reject trailing line terminators
     assert.equal(check(r).reason,'invalid_receipt');
   }
 });
+
+
+test('v2 ML-DSA-87 receipt binds independently pinned PQ key and rejects downgrade',()=>{
+  const pq=crypto.generateKeyPairSync('ml-dsa-87');
+  const p={...policy,public_key_hash:verificationKeyHash(pq.publicKey)};
+  const b={...body,schema_version:2,policy_hash:verificationPolicyHash(p)};
+  const c={...ctx,policy:p,publicKey:pq.publicKey,requirePostQuantum:true};
+  const r={...b,signature:crypto.sign(null,verificationReceiptBytes(b),pq.privateKey).toString('base64url')};
+  assert.equal(check(r,c).accepted,true);
+  assert.equal(check(signed(),{...ctx,requirePostQuantum:true}).reason,'post_quantum_required');
+  assert.equal(check(r,{...c,publicKey}).accepted,false);
+  assert.equal(check({...r,schema_version:1},c).accepted,false);
+  assert.equal(check({...r,result:'disproved'},c).accepted,false);
+  const schema=JSON.parse(readFileSync(new URL('../schemas/verification-receipt.schema.json',import.meta.url)));
+  assert.equal(validateJsonSchema(r,schema).valid,true);
+  assert.equal(validateJsonSchema({...r,schema_version:1},schema).valid,false);
+});

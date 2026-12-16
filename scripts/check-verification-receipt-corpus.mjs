@@ -15,7 +15,9 @@ function fixtureKey(label) {
     key:Buffer.concat([Buffer.from('302e020100300506032b657004220420','hex'),seed])});
   return {privateKey,publicKey:crypto.createPublicKey(privateKey)};
 }
-const keys = fixtureKey('receipt-v1'), wrongKey = fixtureKey('wrong');
+const pq = process.argv.includes('--pq');
+const keys = pq ? crypto.generateKeyPairSync('ml-dsa-87') : fixtureKey('receipt-v1');
+const wrongKey = pq ? crypto.generateKeyPairSync('ml-dsa-87') : fixtureKey('wrong');
 const der = key => key.export({type:'spki',format:'der'}).toString('hex');
 const sign = body => ({...body, signature:crypto.sign(null,verificationReceiptBytes(body),keys.privateKey).toString('base64url')});
 const cases = [];
@@ -26,7 +28,7 @@ for(let i=0;i<100;i++){
   const kind=['formal','empirical','semantic','provenance'][i%4];
   const policy={workspace_id:'fixture-'+i, verifier_id:'fixture-checker', verifier_version:'1.0',
     verifier_config_hash:H('cfg-'+i), key_id:'fixture-key', public_key_hash:verificationKeyHash(keys.publicKey), evidence_kind:kind};
-  const body={schema_version:1,workspace_id:policy.workspace_id,subject_hash:H('subject-'+i),assertion_hash:H('assertion-'+i),
+  const body={schema_version:pq?2:1,workspace_id:policy.workspace_id,subject_hash:H('subject-'+i),assertion_hash:H('assertion-'+i),
     evidence_hash:H('evidence-'+i),evidence_kind:kind,dependency_hashes:[H('dep-'+i),H('dep2-'+i)].sort(),
     assumption_hashes:[H('assumption-'+i)],policy_hash:verificationPolicyHash(policy),
     verifier_id:policy.verifier_id,verifier_version:policy.verifier_version,verifier_config_hash:policy.verifier_config_hash,
@@ -34,7 +36,7 @@ for(let i=0;i<100;i++){
   const receipt=sign(body), context={policy,public_key_der:der(keys.publicKey),subject_hash:body.subject_hash,
     assertion_hash:body.assertion_hash,evidence_hash:body.evidence_hash,dependency_hashes:body.dependency_hashes,
     assumption_hashes:body.assumption_hashes,resolved_assumption_hashes:body.assumption_hashes,revoked_receipt_hashes:[],
-    key_revoked:false,now:'2026-12-12T02:00:00.000Z'};
+    key_revoked:false,now:'2026-12-12T02:00:00.000Z',...(pq?{requirePostQuantum:true}:{})};
   assert.equal(validateJsonSchema(receipt,schema).valid,true);
   assert.equal(validateJsonSchema(policy,schema.$defs.policy,{rootSchema:schema}).valid,true);
   add('positive-'+i,receipt,context,true);
@@ -52,7 +54,7 @@ for(let i=0;i<100;i++){
     [ sign({...body,result:'disproved'}),context ],
     [ sign({...body,result:'unsupported'}),context ],
     [ sign({...body,result:'timeout'}),context ],
-    [ {...receipt,schema_version:2},context ],
+    [ {...receipt,schema_version:pq?1:2},context ],
     [ receipt,{...context,policy:{...policy,verifier_version:'2.0'}} ],
     [ {...receipt,dependency_hashes:[...body.dependency_hashes].reverse()},context ],
     [ {...receipt,expires_at:'2026-02-30T00:00:00.000Z'},context ],
@@ -74,5 +76,5 @@ assert.equal(result.error,undefined,result.error?.message);
 assert.equal(result.status,0,result.stderr);
 assert.deepEqual(JSON.parse(result.stdout),cases.map(c=>({id:c.id,accepted:c.expected})));
 const corpusHash=H(JSON.stringify(cases));
-assert.equal(corpusHash,'sha256:661cf03822bd823d7af2f1f617ee5801c4693c951fdaab3068b40061b97d0667','Golden corpus drift: review and explicitly version any fixture changes');
-console.log(JSON.stringify({positive:100,negative:100,agreement:200,total:200,corpus_hash:corpusHash,fixture_only:true}));
+if (!pq) assert.equal(corpusHash,'sha256:661cf03822bd823d7af2f1f617ee5801c4693c951fdaab3068b40061b97d0667','Golden corpus drift: review and explicitly version any fixture changes');
+console.log(JSON.stringify({positive:100,negative:100,agreement:200,total:200,corpus_hash:corpusHash,fixture_only:true,...(pq?{version:2,randomized_signatures:true}:{})}));

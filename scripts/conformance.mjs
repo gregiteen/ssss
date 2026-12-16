@@ -1346,7 +1346,7 @@ async function runCliSmokeConformance() {
     // ssss serve smoke
     const serveVault = path.join(tmp, 'serve-vault');
     fs.mkdirSync(serveVault, { recursive: true });
-    const serveInstance = createServer({ vault: serveVault, token: 'smoke-token', registryDir: REGISTRY_DIR });
+    const serveInstance = createServer({ vault: serveVault, token: 'smoke-token', registryDir: REGISTRY_DIR, trustedLocal: true });
     await new Promise((resolve) => serveInstance.listen(0, '127.0.0.1', resolve));
     const servePort = serveInstance.address().port;
     try {
@@ -1421,7 +1421,7 @@ async function runWireAndBridgeConformance(doc) {
   // 1. HTTP Wire Contract Conformance (ssss serve, spec §6.8)
   const serveVault = fs.mkdtempSync(path.join(os.tmpdir(), 'ssss-wire-conformance-'));
   try {
-    const server = createServer({ vault: serveVault, token: 'wire-test-token', registryDir: REGISTRY_DIR });
+    const server = createServer({ vault: serveVault, token: 'wire-test-token', registryDir: REGISTRY_DIR, trustedLocal: true });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = server.address().port;
     try {
