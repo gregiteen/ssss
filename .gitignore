@@ -6,6 +6,7 @@ node_modules/
 .agent/
 .agents/
 .hermes/
+.openhands/hooks.json
 .cursor/
 .cursorrules
 AGENTS.md
