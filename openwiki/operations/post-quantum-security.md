@@ -18,3 +18,9 @@ Sources: `docs/ssss-spec.md`, `src/event-chain.mjs`, `src/events.mjs`, `src/repl
 ## Experimental action authorization (0.17.0)
 
 ML-DSA-87 grants bind exact host-normalized action digests, scope, nonce and validity interval. High-impact actions require separately pinned approval of the exact signed grant. A process-local reference broker checks state and consumes a nonce atomically in memory; it refuses external effects and halted, expired or revoked grants. This is not durable replay protection or production mediation. The portable schema and 200 synthetic wire cases validate the contract using JavaScript and independent Python protocol implementations with shared OpenSSL cryptography. See `src/action-authorization.mjs`, `schemas/action-authorization.schema.json`, and `scripts/check-action-authorization-corpus.mjs`.
+
+## Experimental durable witnessed operation (0.18.0)
+
+The native journal and sparse nonce index support durable derived proof state. A separately administered replica-only event archive and CAS head verify the exact next signed event before acknowledging an advance. A nonce-bound signed witness receipt and explicitly trusted CA protect the network path. The native witnessed commit adapter fails closed on missing acknowledgment or an unanchored suffix. Hosts must still provision independent administrative custody, literal authenticated workspace grants, exact effect authorization and a controlled recovery process. The verification-vault snapshot is opt-in, read-only, bounded and ACL-scoped. No production effect or independently administered deployment is implied.
+
+Sources: `src/checkpoint-witness.mjs`, `src/checkpoint-witness-http.mjs`, `src/action-authorization.mjs`, `src/verification-host.mjs`, `scripts/check-checkpoint-witness.mjs`.

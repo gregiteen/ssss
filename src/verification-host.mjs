@@ -63,7 +63,7 @@ function historyPath(hash){return HISTORY+hash.slice(7)+'.json';}
 
 export function createFileVerificationHost(options={}){
   const {root,workspaceId,authorizeMutation,authorizeVerification,authorizeRead,authorizeTrustAdmin,authorizeHistory,
-    clock=()=>new Date().toISOString(),eventSigning,resolveEventKey,resolveBundleImport,lock,requirePostQuantum=false}=options;
+    clock=()=>new Date().toISOString(),eventSigning,resolveEventKey,resolveBundleImport,authorizeSnapshot,lock,requirePostQuantum=false}=options;
   if(typeof root!=='string'||!root||typeof workspaceId!=='string'||!WORKSPACE.test(workspaceId)||workspaceId.length>128||/[\r\n]/.test(workspaceId)||
      ![authorizeMutation,authorizeVerification,authorizeRead,authorizeTrustAdmin,authorizeHistory].every(x=>typeof x==='function'))
     throw new TypeError('Dedicated workspace root and trusted authorization callbacks required');
@@ -262,5 +262,41 @@ export function createFileVerificationHost(options={}){
       return {records,chain_integrity:true,signatures_verified:integrity.signatures_verified};
     });
   }
-  return Object.freeze({execute,recover,replaceTrustState,verifyReceipt,recordReceipt,readHistory,importBundle});
+  // In-process opt-in full dedicated-vault read. No partial inventory, history,
+  // external stores, deletion permission, or protection from out-of-band writers.
+  // The authorization owner must supply a monotonic ACL revision.
+  async function readSnapshot({principal}={}){
+    const denied=reason=>({valid:false,reason,deletion_authorized:false,execution_authorized:false});
+    if(typeof authorizeSnapshot!=='function')return denied('unsupported_host');
+    if(!principalAllowed(principal,workspaceId))return denied('unauthorized');
+    let actor;
+    try{actor=structuredClone(principal);}catch{return denied('unauthorized');}
+    const approval=async()=>{
+      const v=await authorizeSnapshot({workspaceId,principal:structuredClone(actor),action:'read_verification_snapshot'});
+      return exact(v,['allowed','acl_revision'])&&v.allowed===true&&Number.isSafeInteger(v.acl_revision)&&v.acl_revision>=0?v.acl_revision:null;
+    };
+    try{
+      return await gate(async()=>{
+        if(await pending())return denied('pending_recovery');
+        const acl=await approval();
+        if(acl===null)return denied('forbidden');
+        const current=readState();
+        if(!current)return denied('missing_trust');
+        const entries=[];let total=0;
+        for await(const item of vfs.inventoryPaths()){
+          if(item.path.toLowerCase().startsWith(HISTORY)||item.path.toLowerCase()==='verification/history')return denied('reserved_history_path');
+          if(await authorizeRead({workspaceId,principal:structuredClone(actor),path:item.path,action:'read_verification_snapshot'})!==true)return denied('forbidden');
+          if(item.size>65536||(total+=item.size)>16*1024*1024)return denied('inventory_budget');
+          const value=await vfs.read(item.path);
+          if(!value||value.bytes.length!==item.size||bytesHash(value.bytes)!==value.hash)return denied('inventory_changed');
+          entries.push({path:item.path,hash:value.hash,bytes:Buffer.from(value.bytes)});
+        }
+        entries.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+        if(await approval()!==acl||await pending())return denied('snapshot_changed');
+        const snapshot_hash=bytesHash(Buffer.from(JSON.stringify(['ssss-dedicated-vault-snapshot-v1',workspaceId,current.state,acl,entries.map(e=>[e.path,e.hash])])));
+        return {valid:true,scope:'dedicated_workspace_vault',workspace_id:workspaceId,entries,trust_revision:current.state.revision,acl_revision:acl,snapshot_hash,deletion_authorized:false,execution_authorized:false};
+      });
+    }catch{return denied('snapshot_unavailable');}
+  }
+  return Object.freeze({execute,recover,replaceTrustState,verifyReceipt,recordReceipt,readHistory,importBundle,readSnapshot});
 }

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-17
+### Added
+- Experimental durable action journal, authenticated sparse nonce commitments, derived SQLite nonce index, and verified checkpoint CAS adapters.
+- Independently administered replica-backed checkpoint witness with nonce-bound ML-DSA-87 receipts, strict authenticated post-quantum HTTPS transport, and native witnessed-commit composition.
+- Opt-in bounded verification-vault snapshot under the native workspace authorization gate.
+
+### Behavior changes hosts should check
+- A local event append without independent witness acknowledgment is not authorization for a subsequent effect. Unanchored suffixes and mismatched signed histories fail closed. A trusted host must provide a separate witness trust domain, exact workspace grants, pinned keys, and explicit recovery.
+- Sparse proof indexes are derived state; the independently witnessed signed journal selects the authoritative root. Full replay remains required.
+- These reference contracts do not provision production credentials, authorize real-world actions, or certify power-loss durability or independent administrative custody.
+
 ## [0.17.0] - 2026-12-15
 ### Added
 - Experimental ML-DSA-87 action authorization grants, independent high-impact approval, and a process-local reference CAS/nonce broker. No production effect execution or durable replay protection is implied. Portable action authorization schema and independent 200-case Python/OpenSSL corpus are required by prepublish.

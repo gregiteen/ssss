@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serializeDocument } from '../src/frontmatter.mjs';
-import { bytesHash } from '../src/vfs.mjs';
+import { bytesHash, FileSystemVfs } from '../src/vfs.mjs';
 import { verificationRecordPath } from '../src/verification-records.mjs';
 import { verificationPolicyHash, verificationKeyHash, verificationReceiptBytes } from '../src/verification-receipt.mjs';
 import { createFileVerificationHost } from '../src/verification-host.mjs';
@@ -218,4 +218,70 @@ test('strict file host persists ML-DSA-87 trust and signs its receipt history',a
  assert.equal(history.chain_integrity,true);
  assert.equal(history.records.length,1);
  assert.equal(history.records[0].receipt.schema_version,2);
+});
+
+test('dedicated vault snapshot is explicitly authorized, complete and read-only',async t=>{
+ const f=await setup(t);
+ assert.equal((await f.host.readSnapshot({principal})).reason,'unsupported_host');
+ let revision=1,allowed=true;
+ const host=createFileVerificationHost({...f.opts,authorizeSnapshot:async()=>({allowed,acl_revision:revision})});
+ assert.equal((await host.readSnapshot({principal:{...principal,workspaceIds:['foreign']}})).reason,'unauthorized');
+ const first=await host.readSnapshot({principal});
+ assert.equal(first.valid,true,JSON.stringify(first));assert.equal(first.scope,'dedicated_workspace_vault');
+ assert.equal(first.entries.length,8);assert.equal(first.trust_revision,1);
+ assert.equal(first.deletion_authorized,false);assert.equal(first.execution_authorized,false);
+ for(const e of first.entries)assert.equal(bytesHash(e.bytes),e.hash);
+ assert.deepEqual(first.entries.map(e=>e.path),first.entries.map(e=>e.path).sort());
+ assert.equal((await host.readSnapshot({principal})).snapshot_hash,first.snapshot_hash);
+ first.entries[0].bytes.fill(0);
+ assert.equal((await host.readSnapshot({principal})).snapshot_hash,first.snapshot_hash);
+ assert.deepEqual((await host.readHistory(scope,{principal})).records,[]);
+ allowed=false;const denied=await host.readSnapshot({principal});assert.equal(denied.reason,'forbidden');assert.equal(Object.hasOwn(denied,'entries'),false);
+ allowed=true;f.setRead(async({path})=>path!==f.dep.ref);
+ assert.deepEqual(await host.readSnapshot({principal}),denied);
+ f.setRead(async()=>true);
+ revision++;
+ assert.notEqual((await host.readSnapshot({principal})).snapshot_hash,first.snapshot_hash);
+ await f.put(f.dep.ref,raw('dep','new fixture bytes'));
+ const changed=await host.readSnapshot({principal});assert.equal(changed.valid,true);assert.notEqual(changed.snapshot_hash,first.snapshot_hash);
+ await host.replaceTrustState({...f.state,revision:2},{principal});
+ const rotated=await host.readSnapshot({principal});assert.equal(rotated.trust_revision,2);assert.notEqual(rotated.snapshot_hash,changed.snapshot_hash);
+});
+test('snapshot fails closed on revision drift, oversized and symlink entries',async t=>{
+ const f=await setup(t);
+ let rev=1;
+ const host=createFileVerificationHost({...f.opts,authorizeSnapshot:async()=>({allowed:true,acl_revision:rev})});
+ f.setRead(async()=>{rev++;return true;});
+ const drift=await host.readSnapshot({principal});assert.equal(drift.reason,'snapshot_changed');assert.equal(Object.hasOwn(drift,'entries'),false);
+ f.setRead(async()=>true);
+ const target=path.join(f.root,'vault','oversized.md');
+ fs.writeFileSync(target,Buffer.alloc(65537));
+ assert.equal((await host.readSnapshot({principal})).reason,'inventory_budget');
+ fs.unlinkSync(target);
+ fs.symlinkSync('artifacts/subject.md',path.join(f.root,'vault','alias.md'));
+ const alias=await host.readSnapshot({principal});assert.equal(alias.valid,false);assert.equal(Object.hasOwn(alias,'entries'),false);
+});
+test('snapshot holds native gate against a participating second-instance writer',async t=>{
+ const f=await setup(t),host=createFileVerificationHost({...f.opts,authorizeSnapshot:async()=>({allowed:true,acl_revision:1})});
+ let enter,release;const entered=new Promise(r=>enter=r),unblocked=new Promise(r=>release=r);
+ let first=true;
+ f.setRead(async({action})=>{if(first&&action==='read_verification_snapshot'){first=false;enter();await unblocked;}return true;});
+ const reading=host.readSnapshot({principal});
+ await Promise.race([entered,reading.then(r=>{throw Error('Snapshot did not reach ACL: '+JSON.stringify(r));})]);
+ let finished=false;
+ const writer=f.put(f.dep.ref,raw('dep','new bytes'),createFileVerificationHost(f.opts)).then(()=>finished=true);
+ try{await new Promise(r=>setTimeout(r,40));assert.equal(finished,false);}finally{release();}
+ const result=await reading;assert.equal(result.valid,true);assert.equal(result.entries.find(e=>e.path===f.dep.ref).hash,f.dep.hash);
+ await writer;
+ assert.notEqual((await host.readSnapshot({principal})).snapshot_hash,result.snapshot_hash);
+});
+
+test('strict inventory traversal has bounded metadata enumeration',async t=>{
+ const f=await setup(t),vfs=new FileSystemVfs(path.join(f.root,'vault'));
+ const paths=[];
+ await assert.rejects(async()=>{for await(const e of vfs.inventoryPaths({maxEntries:1}))paths.push(e);},/entry limit/);
+ const all=[];
+ for await(const e of vfs.inventoryPaths())all.push(e);
+ assert.equal(all.length,8);
+ assert.ok(all.every(e=>Object.keys(e).sort().join(',')==='path,size'&&e.size>0));
 });

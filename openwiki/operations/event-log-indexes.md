@@ -58,7 +58,7 @@ check applies to that workspace's files.
 
 ## Output
 
-The command prints one JSON line on stdout (`scripts/cmd-events.mjs:32`,
+The command prints one JSON line on stdout (`scripts/cmd-events.mjs:63`,
 `src/events.mjs:500`):
 
 | Field | Meaning |

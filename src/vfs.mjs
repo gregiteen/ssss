@@ -171,6 +171,27 @@ export class FileSystemVfs {
     }
   }
 
+  // Strict metadata-only inventory for a trusted host holding its workspace gate.
+  // Reserved implementation directories are excluded; no content is read here.
+  async *inventoryPaths({maxEntries=4096}={}) {
+    if(!Number.isSafeInteger(maxEntries)||maxEntries<1||maxEntries>8192)throw new TypeError('Invalid inventory limit');
+    const stack=[this.root];let visited=0;
+    while(stack.length){
+      const dir=stack.pop();
+      for await(const entry of await fs.promises.opendir(dir)){
+        if(++visited>maxEntries)throw new Error('Inventory entry limit exceeded');
+        if(dir===this.root&&RESERVED_DIRS.has(entry.name))continue;
+        const absolute=path.join(dir,entry.name),relative=path.relative(this.root,absolute).split(path.sep).join('/');
+        if(!isSafeDocumentPath(relative)||/[\x00-\x1f\x7f]/.test(relative)||RESERVED_DIRS.has(relative.split('/')[0].toLowerCase()))throw new VfsPathError('Invalid inventory entry');
+        const stat=fs.lstatSync(absolute);
+        if(stat.isSymbolicLink())throw new VfsPathError('Symlinked inventory entry');
+        if(stat.isDirectory())stack.push(absolute);
+        else if(stat.isFile())yield {path:relative,size:stat.size};
+        else throw new VfsPathError('Unsupported inventory entry');
+      }
+    }
+  }
+
   async writeAtomic(vfsPath, bytes, precondition = {}) {
     const target = this.#resolve(vfsPath);
     return this.#locked(vfsPath, () => this.#commit(vfsPath, target, bytes, precondition));
