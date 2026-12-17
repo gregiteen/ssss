@@ -720,7 +720,8 @@ export function provisionBundle(bundle, opts = {}) {
 
   // 6. Build operation plan with expected_before_hash (D8 §6.1 / §17.1)
   const plan = processedFiles.map((pf) => {
-    const expectedBeforeHash = expectedHashes[pf.path];
+    // Provision is create-or-unchanged by default. Replacement requires a reviewed baseline.
+    const expectedBeforeHash = Object.hasOwn(expectedHashes, pf.path) ? expectedHashes[pf.path] : null;
     const contentDigest = crypto.createHash('sha256').update(pf.content).digest('hex');
     const key = 'prov-' + crypto.createHash('sha256').update(workspaceId + ':' + pf.path + ':' + contentDigest).digest('hex').slice(0, 24);
     const envelope = {
@@ -761,6 +762,10 @@ export function provisionBundle(bundle, opts = {}) {
  * (§6.3). Idempotent: each envelope's idempotency_key makes a re-run a no-op.
  */
 export async function importBundle(plan, vaultRoot, engine) {
+  // Older provision plans omitted the baseline. Do not let those plans overwrite
+  // a different local document merely because the host has never imported that key.
+  plan = plan.map(envelope => envelope.type === 'operation' && envelope.intent === 'provision' && envelope.expected_before_hash === undefined
+    ? { ...envelope, expected_before_hash: null } : envelope);
   const dryRunFlags = new Set(plan.map((envelope) => !!envelope.dry_run));
   if (dryRunFlags.size > 1) {
     return {

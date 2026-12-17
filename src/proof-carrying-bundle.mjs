@@ -81,7 +81,7 @@ export function prepareProofBundle(bundleBytes,evidenceBytes,options={}){
    throw new Error('Ambiguous or unsafe import target');
   targets.add(e.path.toLowerCase());
   // Require an explicit independently obtained destination precondition.
-  if(!Object.hasOwn(e,'expected_before_hash')||!(e.expected_before_hash===null||digest(e.expected_before_hash)))
+  if(!Object.hasOwn(expectedHashes,e.path)||!Object.hasOwn(e,'expected_before_hash')||e.expected_before_hash!==expectedHashes[e.path]||!(e.expected_before_hash===null||digest(e.expected_before_hash)))
    throw new Error('Missing destination precondition');
  }
  const plan=structuredClone(result.plan);

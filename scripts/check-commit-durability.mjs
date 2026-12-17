@@ -162,16 +162,34 @@ async function checkBundleReimport(root) {
   const bundle = JSON.parse(fs.readFileSync(new URL('../conformance/reference-bundle.ucw.json', import.meta.url), 'utf8'));
   const options = { workspaceId: 'ws-conf', parameters: { business_name: 'Demo', domain: 'demo.example' } };
   const vault = path.join(root, 'bundle');
-  const first = await importBundle(provisionBundle(bundle, options).plan, vault, createEngine({ registryDir: REGISTRY_DIR }));
+  const initialPlan = provisionBundle(bundle, options).plan;
+  const first = await importBundle(initialPlan, vault, createEngine({ registryDir: REGISTRY_DIR }));
   const changed = structuredClone(bundle);
   const target = changed.files.find((file) => file.path === 'assistants/concierge.md');
   target.content = `${target.content.replace(/\s+$/, '')}\n\nUpdated in a later bundle version.\n`;
   changed.manifest.provenance.content_hash = contentHash(changed.files);
   if (changed.manifest.dependencies?.integrity) changed.manifest.dependencies.integrity.content_hash = changed.manifest.provenance.content_hash;
-  const provisioned = provisionBundle(changed, options);
+  const unreviewed = await importBundle(provisionBundle(changed, options).plan, vault, createEngine({ registryDir: REGISTRY_DIR }));
+  check('changed bundle requires a reviewed baseline before replacing existing content',
+    !unreviewed.ok && unreviewed.committed === 0 && unreviewed.results.some(r => r.error?.code === 'version_conflict'));
+  const prior = initialPlan.find(e => e.path === target.path);
+  const expected = (await new FileSystemVfs(vault).read(target.path)).hash;
+  check('refused unreviewed import preserves original bytes',
+    (await new FileSystemVfs(vault).read(target.path)).bytes.toString() === prior.content);
+  const provisioned = provisionBundle(changed, { ...options, expectedHashes: { [target.path]: expected } });
   const { plan } = provisioned;
   const updated = await importBundle(plan, vault, createEngine({ registryDir: REGISTRY_DIR }));
   const again = await importBundle(plan, vault, createEngine({ registryDir: REGISTRY_DIR }));
+  const local = (await new FileSystemVfs(vault).read(target.path)).bytes.toString();
+  const unseen = provisionBundle(bundle, { ...options, workspaceId: 'ws-conf-unseen' }).plan;
+  const refused = await importBundle(unseen, vault, createEngine({ registryDir: REGISTRY_DIR }));
+  check('previously unseen older bundle cannot overwrite a newer local document',
+    !refused.ok && refused.committed === 0 && refused.results.some(r => r.error?.code === 'version_conflict') &&
+    (await new FileSystemVfs(vault).read(target.path)).bytes.toString() === local);
+  const legacy = unseen.map(({ expected_before_hash, ...envelope }) => envelope);
+  const legacyRefused = await importBundle(legacy, vault, createEngine({ registryDir: REGISTRY_DIR }));
+  check('legacy provision plans without a baseline also refuse unreviewed replacement',
+    !legacyRefused.ok && legacyRefused.committed === 0 && (await new FileSystemVfs(vault).read(target.path)).bytes.toString() === local);
   check('re-importing a changed bundle commits the changed file',
     first.ok && provisioned.ok && updated.ok && updated.committed === 1,
     JSON.stringify({ provision: provisioned.errors, committed: updated.committed, failed: updated.results.filter((result) => !result.success).map((result) => result.error) }));
