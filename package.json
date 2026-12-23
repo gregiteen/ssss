@@ -22,6 +22,7 @@
     "./identity": "./src/authorization.mjs",
     "./authorization": "./src/authorization.mjs",
     "./action-authorization": "./src/action-authorization.mjs",
+    "./authority-gates": "./src/authority-gates/index.mjs",
     "./leases": "./src/leases.mjs",
     "./idempotency": "./src/idempotency.mjs",
     "./intents": "./src/intents.mjs",
@@ -78,7 +79,7 @@
     "test:verification-corpus": "node ./scripts/check-verification-receipt-corpus.mjs",
     "test:action-authorization-corpus": "node ./scripts/check-action-authorization-corpus.mjs",
     "test:verification-corpus-pq": "node ./scripts/check-verification-receipt-corpus.mjs --pq",
-    "test": "node ./scripts/conformance.mjs conformance --engine && node ./scripts/check-conformance-cwd-independence.mjs && node ./scripts/check-events-streaming.mjs && node ./scripts/check-event-indexes.mjs && node --test ./scripts/check-action-authorization.mjs ./scripts/check-event-chain.mjs ./scripts/check-checkpoint-witness.mjs ./scripts/check-verification-receipt.mjs ./scripts/check-verification-records.mjs ./scripts/check-verification-host.mjs ./scripts/check-proof-carrying-bundle.mjs ./scripts/check-principal-guard.mjs && node ./scripts/check-frontmatter.mjs && node ./scripts/check-commit-durability.mjs && node ./scripts/check-public-repo.mjs",
+    "test": "node ./scripts/conformance.mjs conformance --engine && node ./scripts/check-conformance-cwd-independence.mjs && node ./scripts/check-events-streaming.mjs && node ./scripts/check-event-indexes.mjs && node --test ./scripts/check-action-authorization.mjs ./scripts/check-event-chain.mjs ./scripts/check-checkpoint-witness.mjs ./scripts/check-verification-receipt.mjs ./scripts/check-verification-records.mjs ./scripts/check-verification-host.mjs ./scripts/check-proof-carrying-bundle.mjs ./scripts/check-principal-guard.mjs ./scripts/check-authority-gates.mjs && node ./scripts/check-frontmatter.mjs && node ./scripts/check-commit-durability.mjs && node ./scripts/check-public-repo.mjs",
     "prepublishOnly": "npm test && npm run test:verification-corpus && npm run test:verification-corpus-pq && npm run test:action-authorization-corpus"
   },
   "keywords": [
