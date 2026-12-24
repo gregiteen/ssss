@@ -8,7 +8,10 @@ import { serializeDocument } from '../src/frontmatter.mjs';
 import { bytesHash, FileSystemVfs } from '../src/vfs.mjs';
 import { verificationRecordPath } from '../src/verification-records.mjs';
 import { verificationPolicyHash, verificationKeyHash, verificationReceiptBytes } from '../src/verification-receipt.mjs';
-import { createFileVerificationHost } from '../src/verification-host.mjs';
+import { createFileVerificationHost, verificationTrustJournalWorkspace } from '../src/verification-host.mjs';
+import { JsonlEventStore } from '../src/events.mjs';
+import { openActionJournalWitness } from '../src/action-authorization.mjs';
+import { createCheckpointWitnessService, createCheckpointWitnessClient } from '../src/checkpoint-witness.mjs';
 import { contentHash } from '../src/bundle.mjs';
 import { prepareProofBundleGraph } from '../src/proof-carrying-bundle.mjs';
 
@@ -23,17 +26,36 @@ const scope={workspaceId:'w1',subjectPath:'artifacts/subject.md',obligationId:'o
 const data=(kind,id,fields)=>({type:'vi:'+kind,title:id,description:'Synthetic fixture',timestamp:now,record_id:id,workspace_id:'w1',record_version:1,...fields});
 const raw=(name,content)=>serializeDocument({type:'asset',title:name,description:'Fixture',timestamp:now,name,mime_type:'text/plain',encoding:'utf-8'},content);
 const signed=b=>({...b,signature:crypto.sign(null,verificationReceiptBytes(b),privateKey).toString('base64url')});
-async function setup(t, strict=false){
+async function setup(t, strict=false, witnessed=false, initialTrust=true){
  const keys=strict?crypto.generateKeyPairSync('ml-dsa-87'):{publicKey,privateKey};
  const eventKeys=strict?crypto.generateKeyPairSync('ml-dsa-87'):ledger;
  const selectedPolicy={...policy,public_key_hash:verificationKeyHash(keys.publicKey)};
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ssss-vi-host-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- let readHook=async()=>true, admin=true, history=true;
+ let readHook=async()=>true, admin=true, history=true, aclRevision=1, aclEpoch='fixture', revisionAllowed=true;
  const opts={root,workspaceId:'w1',clock:()=>now,authorizeMutation:async()=>true,authorizeVerification:async()=>true,
    authorizeRead:scope=>readHook(scope),authorizeTrustAdmin:async()=>admin,authorizeHistory:async()=>history,
+   authorizeVerificationRevision:async()=>({allowed:revisionAllowed,epoch:aclEpoch,acl_revision:aclRevision}),
    requirePostQuantum:strict,eventSigning:{keyId:'fixture-ledger',privateKey:eventKeys.privateKey},
-   resolveEventKey:(id,workspace)=>id==='fixture-ledger'&&workspace==='w1'?eventKeys.publicKey:null};
+   resolveEventKey:(id,workspace)=>id==='fixture-ledger'&&(workspace==='w1'||(witnessed&&workspace===verificationTrustJournalWorkspace('w1')))?eventKeys.publicKey:null};
+ let trustFixture;
+ if(witnessed){
+  const workspaceId=verificationTrustJournalWorkspace('w1');
+  const witnessRoot=fs.mkdtempSync(path.join(os.tmpdir(),'ssss-vi-witness-'));
+  const signer=crypto.generateKeyPairSync('ml-dsa-87');
+  const pin=verificationKeyHash(signer.publicKey);
+  const replica=new JsonlEventStore(path.join(witnessRoot,'replica'),{replicaOnly:true});
+  const witness=await openActionJournalWitness(path.join(witnessRoot,'witness.sqlite'),{workspaceId,initialize:true});
+  t.after(()=>{witness.close();fs.rmSync(witnessRoot,{recursive:true,force:true});});
+  let allowed=true;
+  const service=createCheckpointWitnessService({workspaceId,replica,witness,resolveKey:opts.resolveEventKey,
+   lockPath:path.join(witnessRoot,'witness.lock'),authorize:async()=>allowed,publicKey:signer.publicKey,pin,signBytes:async b=>crypto.sign(null,b,signer.privateKey)});
+  const actor={id:'witness-test',kind:'service',workspaceIds:[workspaceId],capabilities:['ssss:witness:read','ssss:witness:advance'],authentication:{provider:'fixture',assurance:'verified'}};
+  opts.trustWitness=createCheckpointWitnessClient({workspaceId,publicKey:signer.publicKey,pin,request:r=>service.handle(actor,r)});
+  opts.authorizeSnapshot=async()=>({allowed:true,acl_revision:1});
+  opts.authorizeHistoricalPolicies=async()=>true;
+  trustFixture={workspaceId,replica,witness,setAllowed:v=>allowed=v};
+ }
  const host=createFileVerificationHost(opts);
  let seq=0;
  const put=async(ref,content,instance=host)=>{const result=await instance.execute({type:'operation',workspace_id:'w1',path:ref,
@@ -50,13 +72,51 @@ async function setup(t, strict=false){
     policy_hash:verificationPolicyHash(selectedPolicy),assumptions:[assumption],dependencies:[d]});
  const state={schema_version:1,workspace_id:'w1',revision:1,policies:[{policy:selectedPolicy,public_key_der:keys.publicKey.export({format:'der',type:'spki'}).toString('hex')}],
   revoked_key_hashes:[],revoked_receipt_hashes:[],resolved_assumption_hashes:[assumption.hash]};
- await host.replaceTrustState(state,{principal});
+ if(initialTrust)await host.replaceTrustState(state,{principal});
  const body={schema_version:strict?2:1,workspace_id:'w1',subject_hash:subject.hash,assertion_hash:a.hash,evidence_hash:e.hash,evidence_kind:'formal',
    dependency_hashes:[d.hash,o.hash].sort(),assumption_hashes:[assumption.hash],policy_hash:verificationPolicyHash(selectedPolicy),
    verifier_id:policy.verifier_id,verifier_version:policy.verifier_version,verifier_config_hash:policy.verifier_config_hash,key_id:policy.key_id,
    result:'verified',issued_at:'2026-12-12T00:00:00.000Z',expires_at:'2026-12-13T00:00:00.000Z'};
- return {root,opts,host,body,receipt:{...body,signature:crypto.sign(null,verificationReceiptBytes(body),keys.privateKey).toString('base64url')},state,put,dep,setRead:f=>{readHook=f;},setAdmin:v=>{admin=v;},setHistory:v=>{history=v;}};
+ return {root,opts,host,body,trustFixture,receipt:{...body,signature:crypto.sign(null,verificationReceiptBytes(body),keys.privateKey).toString('base64url')},state,put,dep,setRead:f=>{readHook=f;},setAdmin:v=>{admin=v;},setHistory:v=>{history=v;},setAcl:v=>{aclRevision=v;},setAclEpoch:v=>{aclEpoch=v;},setRevisionAllowed:v=>{revisionAllowed=v;}};
 }
+test('native revision fence rejects participating ABA writes, ACL changes, trust rotation and wrong scopes',async t=>{
+ const f=await setup(t,true,true);
+ const verify=(expectedRevision,actor=principal,request=scope)=>f.host.verifyReceiptAtRevision(f.receipt,request,{principal:actor,expectedRevision});
+ const initial=await verify();
+ assert.equal(initial.accepted,true,JSON.stringify(initial));
+ assert.match(initial.revision,/^sha256:[0-9a-f]{64}$/);
+ assert.equal(initial.trust_provenance,'witnessed');
+ assert.equal(initial.data_provenance,'local_signed_chain');
+ assert.equal(initial.execution_authorized,false);
+ assert.equal((await verify(initial.revision)).revision,initial.revision);
+ const original=raw('dep','Dependency v1');
+ await f.put(f.dep.ref,raw('dep','changed'));
+ await f.put(f.dep.ref,original);
+ assert.equal((await f.host.verifyReceipt(f.receipt,scope,{principal})).accepted,true);
+ assert.equal((await verify(initial.revision)).reason,'revision_changed');
+ const fresh=await verify();
+ assert.equal(fresh.accepted,true);
+ assert.notEqual(fresh.revision,initial.revision);
+ f.setAcl(2);
+ assert.equal((await verify(fresh.revision)).reason,'revision_changed');
+ const acl=await verify();
+ f.setAclEpoch('replacement');
+ assert.equal((await verify(acl.revision)).reason,'revision_changed');
+ const epoch=await verify();
+ f.setRevisionAllowed(false);
+ assert.equal((await verify(epoch.revision)).valid,false);
+ f.setRevisionAllowed(true);
+ assert.equal((await verify(epoch.revision,{...principal,id:'other'})).reason,'revision_changed');
+ f.setRead(async()=>{f.setAcl(3);return true;});
+ assert.equal((await verify(epoch.revision)).reason,'revision_changed');
+ f.setRead(async()=>true);
+ const beforeRotation=await verify();
+ await f.host.replaceTrustState({...f.state,revision:2,revoked_receipt_hashes:[beforeRotation.receipt_hash]},{principal});
+ assert.equal((await verify(beforeRotation.revision)).reason,'revision_changed');
+ assert.equal((await verify()).reason,'revoked');
+ assert.deepEqual((await f.host.readHistory(scope,{principal})).records,[]);
+});
+
 test('durable trust and idempotent receipt history survive reopening; verification is read-only',async t=>{
  const f=await setup(t);
  const checked=await f.host.verifyReceipt(f.receipt,scope,{principal});
@@ -285,3 +345,240 @@ test('strict inventory traversal has bounded metadata enumeration',async t=>{
  assert.equal(all.length,8);
  assert.ok(all.every(e=>Object.keys(e).sort().join(',')==='path,size'&&e.size>0));
 });
+
+test('historical policy preservation migrates legacy state and never restores retired trust',async t=>{
+ const f=await setup(t);
+ // Reconstruct the old format only inside the isolated fixture.
+ fs.writeFileSync(path.join(f.root,'trust.json'),JSON.stringify(f.state));
+ let allowed=true;
+ const opts={...f.opts,authorizeSnapshot:async()=>({allowed:true,acl_revision:1}),authorizeHistoricalPolicies:async()=>allowed};
+ const host=createFileVerificationHost(opts);
+ const before=await host.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(before.valid,true);assert.equal(before.historical_policies.length,1);
+ const ordinary=await host.readSnapshot({principal});assert.equal(Object.hasOwn(ordinary,'historical_policies'),false);
+ const rotated=crypto.generateKeyPairSync('ml-dsa-87');
+ const nextPolicy={...policy,key_id:'rotated',public_key_hash:verificationKeyHash(rotated.publicKey)};
+ await host.replaceTrustState({...f.state,revision:2,policies:[{policy:nextPolicy,public_key_der:rotated.publicKey.export({type:'spki',format:'der'}).toString('hex')}]},{principal});
+ const reopened=createFileVerificationHost(opts);
+ const after=await reopened.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(after.valid,true);assert.equal(after.historical_only,true);
+ assert.equal(after.historical_policies.length,2);assert.equal(after.trust_revision,2);
+ assert.notEqual(after.snapshot_hash,before.snapshot_hash);
+ assert.equal((await reopened.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ assert.ok(after.historical_policies.some(e=>verificationPolicyHash(e.policy)===verificationPolicyHash(policy)));
+ assert.ok(after.historical_policies.some(e=>e.policy.public_key_hash===nextPolicy.public_key_hash));
+ await reopened.replaceTrustState({...f.state,revision:3,policies:[]},{principal});
+ assert.equal((await reopened.readSnapshot({principal,includeHistoricalPolicies:true})).historical_policies.length,2);
+ allowed=false;
+ const denied=await reopened.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(denied.reason,'forbidden');assert.equal(Object.hasOwn(denied,'entries'),false);
+ assert.equal((await reopened.readSnapshot({principal})).valid,true);
+ assert.equal((await f.host.readSnapshot({principal,includeHistoricalPolicies:true})).reason,'unsupported_host');
+ allowed=true;
+ const stored=JSON.parse(fs.readFileSync(path.join(f.root,'trust.json'),'utf8'));
+ stored.historical_policies[0].public_key_der='00';
+ fs.writeFileSync(path.join(f.root,'trust.json'),JSON.stringify(stored));
+ assert.equal((await reopened.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+ assert.equal((await reopened.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+});
+test('historical snapshot rechecks separate archive authorization under workspace lock',async t=>{
+ const f=await setup(t);let calls=0;
+ const host=createFileVerificationHost({...f.opts,authorizeSnapshot:async()=>({allowed:true,acl_revision:1}),authorizeHistoricalPolicies:async()=>++calls===1});
+ const denied=await host.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(denied.reason,'snapshot_changed');assert.equal(Object.hasOwn(denied,'historical_policies'),false);
+});
+
+test('witnessed trust binds policy catalog to a PQ checkpoint; reopen, retirement and rollback fail closed',async t=>{
+ const f=await setup(t,true,true),journal=f.trustFixture;
+ const first=await f.host.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(first.valid,true,JSON.stringify(first));assert.equal(first.trust_checkpoint.seq,1);
+ assert.equal(first.trust_checkpoint.workspace_id,journal.workspaceId);
+ assert.equal((await f.host.verifyReceipt(f.receipt,scope,{principal})).accepted,true);
+ assert.equal(fs.existsSync(path.join(f.root,'trust.json')),false);
+ const reopened=createFileVerificationHost(f.opts);
+ const a=await reopened.replaceTrustState({...f.state,revision:2,policies:[],revoked_key_hashes:[f.state.policies[0].policy.public_key_hash]},{principal});
+ assert.equal(a.trust_checkpoint.seq,2);
+ const after=await reopened.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(after.valid,true);assert.equal(after.historical_policies.length,1);
+ assert.deepEqual(after.trust_checkpoint,a.trust_checkpoint);
+ assert.equal((await reopened.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ await assert.rejects(reopened.replaceTrustState({...f.state,revision:3},{principal}),/rollback forbidden/);
+ assert.throws(()=>createFileVerificationHost({...f.opts,trustWitness:undefined}),/binding mismatch/);
+ const file=path.join(f.root,'trust-events',journal.workspaceId+'.jsonl');
+ const rows=fs.readFileSync(file,'utf8').trimEnd().split('\n');
+ fs.writeFileSync(file,rows[0]+'\n');
+ assert.equal((await reopened.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+ assert.equal((await reopened.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ await assert.rejects(reopened.replaceTrustState({...f.state,revision:2},{principal}));
+});
+
+test('witnessed trust denies unavailable witness and serializes conflicting rotations',async t=>{
+ const f=await setup(t,true,true),journal=f.trustFixture;
+ const second=createFileVerificationHost(f.opts);
+ const candidate={...f.state,revision:2};
+ const results=await Promise.allSettled([f.host.replaceTrustState(candidate,{principal}),second.replaceTrustState(candidate,{principal})]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal(results.filter(x=>x.status==='rejected').length,1);
+ assert.equal((await f.host.readSnapshot({principal,includeHistoricalPolicies:true})).trust_checkpoint.seq,2);
+ journal.setAllowed(false);
+ assert.equal((await f.host.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ assert.equal((await f.host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+ await assert.rejects(f.host.replaceTrustState({...candidate,revision:3},{principal}));
+ journal.setAllowed(true);
+ assert.equal((await second.readSnapshot({principal,includeHistoricalPolicies:true})).trust_checkpoint.seq,2);
+});
+
+test('witnessed trust rejects a modified record and recovers only from exact acknowledged bytes',async t=>{
+ const f=await setup(t,true,true),j=f.trustFixture;
+ await f.host.replaceTrustState({...f.state,revision:2},{principal});
+ const file=path.join(f.root,'trust-events',j.workspaceId+'.jsonl');
+ const original=fs.readFileSync(file,'utf8'),rows=original.trimEnd().split('\n');
+ const record=JSON.parse(rows[1]);record.payload.envelope.state.resolved_assumption_hashes=[];
+ rows[1]=JSON.stringify(record);
+ fs.writeFileSync(file,rows.join('\n')+'\n');
+ assert.equal((await f.host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+ assert.equal((await f.host.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ fs.writeFileSync(file,original);
+ const recovered=createFileVerificationHost(f.opts);
+ assert.equal((await recovered.readSnapshot({principal,includeHistoricalPolicies:true})).trust_checkpoint.seq,2);
+});
+
+test('interrupted witness acknowledgement leaves an unwitnessed suffix that no host adopts',async t=>{
+ const f=await setup(t,true,true),w=f.opts.trustWitness;
+ const before=await w.read();
+ const blocked=createFileVerificationHost({...f.opts,trustWitness:{read:()=>w.read(),advance:async()=>{throw Error('fixture interrupted advance');}}});
+ await assert.rejects(blocked.replaceTrustState({...f.state,revision:2},{principal}),/interrupted advance/);
+ assert.deepEqual(await w.read(),before);
+ assert.equal((await f.host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+ assert.equal((await blocked.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ await assert.rejects(f.host.replaceTrustState({...f.state,revision:2},{principal}),/Unwitnessed trust journal suffix/);
+});
+
+test('explicit recovery acknowledges only the exact pending signed transition',async t=>{
+ const f=await setup(t,true,true),w=f.opts.trustWitness;
+ let allow=false;
+ const opts={...f.opts,authorizeTrustRecovery:async({action})=>action==='inspect'||allow};
+ const broken=createFileVerificationHost({...opts,trustWitness:{read:()=>w.read(),advance:async()=>{throw Error('interrupted');}}});
+ await assert.rejects(broken.replaceTrustState({...f.state,revision:2,policies:[]},{principal}),/interrupted/);
+ const host=createFileVerificationHost(opts);
+ assert.equal((await host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+ const p=await host.trustRecoveryPlan({principal});
+ assert.equal(p.status,'pending_acknowledgement');assert.equal(p.plan.trust_revision,2);
+ assert.equal(p.plan.previous.seq,1);assert.equal(p.plan.next.seq,2);
+ await assert.rejects(host.reconcileTrustCommit(p.plan,{principal}),/forbidden/);
+ allow=true;
+ await assert.rejects(host.reconcileTrustCommit({...p.plan,event_id:'wrong'},{principal}),/conflict/);
+ await assert.rejects(host.reconcileTrustCommit(p.plan,{principal:{...principal,workspaceIds:['foreign']}}),/administrator/);
+ assert.deepEqual(await w.read(),p.plan.previous);
+ const result=await host.reconcileTrustCommit(p.plan,{principal});
+ assert.equal(result.status,'reconciled');assert.deepEqual(result.trust_checkpoint,p.plan.next);
+ assert.equal((await host.trustRecoveryPlan({principal})).status,'consistent');
+ assert.equal((await host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,true);
+ assert.equal((await host.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ await assert.rejects(host.reconcileTrustCommit(p.plan,{principal}),/conflict/);
+});
+
+test('recovery refuses truncated or modified history and unsupported authority',async t=>{
+ const f=await setup(t,true,true);
+ await assert.rejects(f.host.trustRecoveryPlan({principal}),/unsupported/);
+ const h=createFileVerificationHost({...f.opts,authorizeTrustRecovery:async()=>true});
+ await h.replaceTrustState({...f.state,revision:2},{principal});
+ const file=path.join(f.root,'trust-events',f.trustFixture.workspaceId+'.jsonl'),original=fs.readFileSync(file,'utf8');
+ const rows=original.trimEnd().split('\n');
+ fs.writeFileSync(file,rows[0]+'\n');
+ await assert.rejects(h.trustRecoveryPlan({principal}),/checkpoint mismatch/);
+ fs.writeFileSync(file,original);
+ assert.equal((await h.trustRecoveryPlan({principal})).status,'consistent');
+});
+
+test('missing acknowledged suffix restored only from exact signed witness replica and elevated approval',async t=>{
+ const f=await setup(t,true,true),j=f.trustFixture;
+ await f.host.replaceTrustState({...f.state,revision:2,policies:[],revoked_key_hashes:[f.state.policies[0].policy.public_key_hash]},{principal});
+ await f.host.replaceTrustState({...f.state,revision:3,policies:[],revoked_key_hashes:[f.state.policies[0].policy.public_key_hash]},{principal});
+ const file=path.join(f.root,'trust-events',j.workspaceId+'.jsonl'),original=fs.readFileSync(file,'utf8');
+ const rows=original.trimEnd().split('\n');
+ fs.writeFileSync(file,rows[0]+'\n');
+ let approved=false;
+ const host=createFileVerificationHost({...f.opts,authorizeTrustRecovery:async({action})=>action==='inspect'||(action==='restore'&&approved)});
+ const p=await host.trustRestorePlan({principal});
+ assert.equal(p.status,'missing_acknowledged_records');assert.equal(p.plan.after.seq,1);assert.equal(p.plan.end.seq,3);assert.equal(p.plan.missing,2);
+ const events=[];for await(const {event} of j.replica.replay({workspaceId:j.workspaceId}))if(event.seq>1)events.push(event);
+ const batch={workspace_id:j.workspaceId,after:p.plan.after,end:p.plan.end,events};
+ await assert.rejects(host.restoreTrustJournal(batch,{principal}),/forbidden/);
+ approved=true;
+ await assert.rejects(host.restoreTrustJournal(batch,{principal:{...principal,workspaceIds:['foreign']}}),/administrator/);
+ await assert.rejects(host.restoreTrustJournal({...batch,events:events.slice(0,1)},{principal}));
+ await assert.rejects(host.restoreTrustJournal({...batch,end:{...batch.end,hash:'a'.repeat(64)}},{principal}),/exact witnessed/);
+ const tampered=structuredClone(batch);tampered.events[0].payload.envelope.state.revoked_key_hashes=[];
+ await assert.rejects(host.restoreTrustJournal(tampered,{principal}));
+ assert.equal(fs.readFileSync(file,'utf8'),rows[0]+'\n');
+ const result=await host.restoreTrustJournal(batch,{principal});
+ assert.equal(result.status,'restored');assert.equal(result.appended,2);assert.equal(result.revision,3);
+ assert.deepEqual(result.trust_checkpoint,p.plan.end);
+ assert.equal(fs.readFileSync(file,'utf8'),original);
+ assert.equal((await host.trustRestorePlan({principal})).status,'consistent');
+ assert.equal((await host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,true);
+ assert.equal((await host.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ await assert.rejects(host.restoreTrustJournal(batch,{principal}),/prefix/);
+ await host.replaceTrustState({...f.state,revision:4,policies:[],revoked_key_hashes:[f.state.policies[0].policy.public_key_hash]},{principal});
+ assert.equal((await host.trustRestorePlan({principal})).checkpoint.seq,4);
+});
+
+test('restoration never overwrites corrupt local bytes or accepts an unwitnessed suffix',async t=>{
+ const f=await setup(t,true,true),j=f.trustFixture,host=createFileVerificationHost({...f.opts,authorizeTrustRecovery:async()=>true});
+ const file=path.join(f.root,'trust-events',j.workspaceId+'.jsonl'),original=fs.readFileSync(file,'utf8');
+ const event=JSON.parse(original);event.payload.envelope.state.resolved_assumption_hashes=[];
+ fs.writeFileSync(file,JSON.stringify(event)+'\n');
+ const corrupted=fs.readFileSync(file,'utf8');
+ await assert.rejects(host.trustRestorePlan({principal}),/Invalid local recovery prefix/);
+ const events=[];for await(const {event} of j.replica.replay({workspaceId:j.workspaceId}))events.push(event);
+ const batch={workspace_id:j.workspaceId,after:null,end:await f.opts.trustWitness.read(),events};
+ await assert.rejects(host.restoreTrustJournal(batch,{principal}),/prefix/);
+ assert.equal(fs.readFileSync(file,'utf8'),corrupted);
+ fs.writeFileSync(file,original);
+ const w=f.opts.trustWitness,broken=createFileVerificationHost({...f.opts,trustWitness:{read:()=>w.read(),advance:async()=>{throw Error('fixture interrupted');}}});
+ await assert.rejects(broken.replaceTrustState({...f.state,revision:2},{principal}),/interrupted/);
+ await assert.rejects(host.trustRestorePlan({principal}),/not a missing suffix/);
+ await assert.rejects(host.restoreTrustJournal(batch,{principal}),/prefix/);
+ assert.equal((await host.readSnapshot({principal,includeHistoricalPolicies:true})).valid,false);
+});
+
+test('explicit legacy baseline migration preserves retired policies and original revision without retroactive witnessing',async t=>{
+ const f=await setup(t,true);
+ const state={...f.state,revision:2,policies:[],revoked_key_hashes:[f.state.policies[0].policy.public_key_hash]};
+ await f.host.replaceTrustState(state,{principal});
+ const old=fs.readFileSync(path.join(f.root,'trust.json'));
+ const source=createFileVerificationHost({...f.opts,authorizeTrustMigration:async({action})=>action==='export'});
+ const baseline=await source.exportTrustMigration({principal});
+ assert.equal(baseline.envelope.state.revision,2);assert.equal(baseline.envelope.historical_policies.length,1);
+ assert.equal(baseline.origin,'legacy_unwitnessed_baseline');
+ const target=await setup(t,true,true,false);
+ let approved=false;
+ const targetHost=createFileVerificationHost({...target.opts,authorizeTrustMigration:async({action,source_hash})=>approved&&action==='import'&&source_hash===baseline.source_hash});
+ await assert.rejects(targetHost.importTrustMigration(baseline,{principal,expectedSourceHash:baseline.source_hash}),/forbidden/);
+ approved=true;
+ await assert.rejects(targetHost.importTrustMigration(baseline,{principal,expectedSourceHash:H('wrong')}),/Invalid legacy/);
+ const changed=structuredClone(baseline);changed.envelope.state.revoked_key_hashes=[];
+ await assert.rejects(targetHost.importTrustMigration(changed,{principal,expectedSourceHash:baseline.source_hash}),/digest mismatch/);
+ const result=await targetHost.importTrustMigration(baseline,{principal,expectedSourceHash:baseline.source_hash});
+ assert.equal(result.revision,2);assert.equal(result.trust_checkpoint.seq,1);
+ assert.deepEqual(result.trust_origin,{kind:'legacy_unwitnessed_baseline',source_revision:2,source_hash:baseline.source_hash});
+ const snapshot=await targetHost.readSnapshot({principal,includeHistoricalPolicies:true});
+ assert.equal(snapshot.valid,true);assert.equal(snapshot.trust_revision,2);assert.equal(snapshot.historical_policies.length,1);
+ assert.deepEqual(snapshot.trust_origin,result.trust_origin);
+ assert.equal((await targetHost.verifyReceipt(f.receipt,scope,{principal})).accepted,false);
+ await assert.rejects(targetHost.importTrustMigration(baseline,{principal,expectedSourceHash:baseline.source_hash}),/empty witnessed journal/);
+ await assert.rejects(targetHost.replaceTrustState({...state,revision:3,revoked_key_hashes:[]},{principal}),/rollback forbidden/);
+ const next=await targetHost.replaceTrustState({...state,revision:3},{principal});
+ assert.equal(next.trust_checkpoint.seq,2);assert.equal(next.revision,3);
+ const reopened=createFileVerificationHost(target.opts);
+ assert.deepEqual((await reopened.readSnapshot({principal,includeHistoricalPolicies:true})).trust_origin,result.trust_origin);
+ assert.deepEqual(fs.readFileSync(path.join(f.root,'trust.json')),old);
+});
+
+test('witnessed trust cannot silently migrate an existing unanchored root',async t=>{
+ const f=await setup(t,true);
+ assert.throws(()=>createFileVerificationHost({...f.opts,trustWitness:{read:async()=>null,advance:async()=>true}}),/binding mismatch/);
+});
+
+

@@ -406,7 +406,9 @@ export class JsonlEventStore {
   #indexes = new Map();
   #sign;
   #replicaOnly;
+  #allowWitnessedRestore;
   constructor(root, options = {}) {
+    this.#allowWitnessedRestore = options.allowWitnessedRestore === true;
     this.#replicaOnly = options.replicaOnly === true;
     this.#sign = eventSigner(options.signing, { requirePostQuantum: options.requirePostQuantum });
     this.root = resolveStorageRoot(root, options.createRoot !== false);
@@ -610,6 +612,34 @@ export class JsonlEventStore {
       }
       for (const record of records) await this.#appendLocked(file, record, true);
       return { checkpoint, appended: records.length };
+    }, this.lockOptions);
+  }
+
+  /** Owner-only restoration of an exact independently witnessed missing suffix.
+   * Never repairs or overwrites invalid bytes and never signs new events.
+   * The caller must authenticate the expected checkpoint and authorize recovery.
+   */
+  async restoreWitnessedBatch(batch, { workspaceId, resolveKey, expectedCheckpoint } = {}) {
+    if (this.#replicaOnly || !this.#allowWitnessedRestore) throw new Error('Writer recovery requires an explicitly enabled original writer store.');
+    assertReplicaCheckpoint(expectedCheckpoint, workspaceId);
+    if (!expectedCheckpoint || typeof resolveKey !== 'function') throw new Error('Independent recovery checkpoint required.');
+    const file = this.#file(workspaceId), input = structuredClone(batch), target = structuredClone(expectedCheckpoint);
+    const pq = (id, workspace, alg, seq) => alg === 'ML-DSA-87' ? resolveKey(id, workspace, alg, seq) : null;
+    return withFileLock(file + '.lock', async () => {
+      const report = await this.verify({ workspaceId, resolveKey: pq, requirePostQuantum: true });
+      if (!report.ok || report.legacy || report.events !== (report.checkpoint?.seq ?? 0) || report.signatures_verified !== report.events) throw new Error('Invalid local recovery prefix.');
+      const { records, checkpoint } = verifyEventBatch(input, { workspaceId, after: report.checkpoint, resolveKey: pq });
+      if (!records.length || !sameReplicaCheckpoint(checkpoint, target)) throw new Error('Recovery suffix must reach exact witnessed checkpoint.');
+      const state = this.#index(file, false);
+      const ids = new Set([...state.ids, ...(state.live?.ids || [])]);
+      for (const record of records) {
+        if (ids.has(record.event_id)) throw new Error('Duplicate event_id in recovery history.');
+        ids.add(record.event_id);
+      }
+      for (const record of records) await this.#appendLocked(file, record, true);
+      const restored = await this.verify({ workspaceId, resolveKey: pq, requirePostQuantum: true, expectedCheckpoint: target });
+      if (!restored.ok || restored.legacy || restored.signatures_verified !== target.seq || !sameReplicaCheckpoint(restored.checkpoint, target)) throw new Error('Recovery readback mismatch.');
+      return { checkpoint: target, appended: records.length };
     }, this.lockOptions);
   }
 
