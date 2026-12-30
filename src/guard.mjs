@@ -2,10 +2,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const APPROVED_REFERENCE_WRITER_FILES = Object.freeze([
+  'src/action-authorization.mjs',
+  'src/durable-fs.mjs',
+  'src/event-recovery.mjs',
+  'src/events.mjs',
+  'src/file-lock.mjs',
+  'src/idempotency.mjs',
+  'src/intents.mjs',
+  'src/leases.mjs',
+  'src/recovery-store.mjs',
+  'src/verification-host.mjs',
+  'src/vfs.mjs',
+]);
+
 const WRITE_PATTERNS = [
-  /\bfs\.(?:writeFile|writeFileSync|appendFile|appendFileSync|rm|rmSync|unlink|unlinkSync|rename|renameSync)\s*\(/,
-  /\b(?:writeFile|appendFile|unlink|rename)\s*\(/,
+  /\bfs\.(?:writeFile|writeFileSync|appendFile|appendFileSync|copyFile|copyFileSync|cp|cpSync|truncate|truncateSync|rm|rmSync|unlink|unlinkSync|rename|renameSync)\s*\(/,
+  /\bfs\.open(?:Sync)?\s*\([^,]+,\s*['"`][waxr]*[wax+][waxr+]*['"`]/,
+  /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rename|renameSync)\s*\(/,
+  /\bnew\s+DatabaseSync\s*\(/,
   /\b(?:insert|update|delete)\s*\([^)]*\)\s*\.?(?:values|set|where)?\s*\(/,
+  /\b(?:INSERT\s+INTO|UPDATE\s+[A-Za-z_][A-Za-z0-9_]*\s+SET|DELETE\s+FROM)\b/,
 ];
 
 export function detectDirectWrites(root, options = {}) {

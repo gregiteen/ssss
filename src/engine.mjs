@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createKernel } from './kernel.mjs';
+import { createCapabilityAuthorizer } from './authorization.mjs';
+import { eventSigner } from './event-chain.mjs';
 import { FileSystemVfs } from './vfs.mjs';
 import { JsonlEventStore } from './events.mjs';
 import { createValidator } from './validator.mjs';
@@ -193,10 +195,20 @@ class LegacyLeaseAdapter {
 }
 
 export function createEngine(options = {}) {
-  const strictPrincipal = Boolean(options.strictPrincipal);
-  const allowLegacySystemWildcard = options.allowLegacySystemWildcard !== false;
+  const strictProfile = Boolean(options.strictProfile);
+  const strictPrincipal = strictProfile || Boolean(options.strictPrincipal);
+  const allowLegacySystemWildcard = strictProfile ? false : options.allowLegacySystemWildcard !== false;
+  const requirePostQuantumEvents = strictProfile ? true : Boolean(options.requirePostQuantumEvents);
+  const systemBypass = strictProfile ? options.systemBypass === true : options.systemBypass !== false;
   if (strictPrincipal && typeof options.verifyPrincipal !== 'function') {
-    throw new Error('createEngine with strictPrincipal: true requires a verifyPrincipal function.');
+    throw new Error(
+      strictProfile
+        ? 'createEngine with strictProfile: true requires a verifyPrincipal function.'
+        : 'createEngine with strictPrincipal: true requires a verifyPrincipal function.',
+    );
+  }
+  if (strictProfile) {
+    eventSigner(options.eventSigning, { requirePostQuantum: true });
   }
   // `registryNames` scopes the load to specific extension namespaces: a registry
   // directory may hold unrelated product extensions that collide by name (§5.6).
@@ -205,6 +217,10 @@ export function createEngine(options = {}) {
   const validator = options.validator || createValidator({ registrySet });
   const kernels = new Map();
   const legacyLease = typeof options.leaseStore === 'string' ? new LegacyLeaseAdapter(options.leaseStore) : options.leaseStore;
+  const customAuthorizer = options.authorize
+    || ((strictProfile || options.systemBypass !== undefined || options.policyFloors)
+      ? createCapabilityAuthorizer({ systemBypass, policyFloors: options.policyFloors })
+      : undefined);
 
   function bound(vaultRoot, eventLogDir, dryRun = false) {
     const key = `${path.resolve(vaultRoot)}\0${eventLogDir ? path.resolve(eventLogDir) : ''}\0${dryRun ? 'preview' : 'write'}`;
@@ -213,9 +229,10 @@ export function createEngine(options = {}) {
       const open = { createRoot: !dryRun };
       kernels.set(key, createKernel({
         vfs: new FileSystemVfs(vaultRoot, open),
-        eventStore: new JsonlEventStore(eventRoot, { ...open, signing: options.eventSigning, requirePostQuantum: options.requirePostQuantumEvents }),
+        eventStore: new JsonlEventStore(eventRoot, { ...open, signing: options.eventSigning, requirePostQuantum: requirePostQuantumEvents }),
         leaseStore: legacyLease,
         validator,
+        ...(customAuthorizer ? { authorize: customAuthorizer } : {}),
       }));
     }
     return kernels.get(key);

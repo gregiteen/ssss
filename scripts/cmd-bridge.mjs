@@ -3,11 +3,47 @@
  * Enables non-JavaScript hosts (e.g. Python, Ruby, Go, shell) to execute operations
  * without running an HTTP server or maintaining custom node runners.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { createEngine } from '../src/engine.mjs';
 import { parseArgs, wantsHelp } from './lib/cli.mjs';
+
+export function createBridgeProcessor(options = {}) {
+  const vaultRoot = path.resolve(options.vault || '.');
+  const engine = options.engine || createEngine({
+    registryDir: options.registryDir,
+    extensionFile: options.extensionFile,
+    allowLegacySystemWildcard: options.allowLegacySystemWildcard !== false,
+  });
+
+  return async function processOne(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return {
+        success: false,
+        error: { code: 'invalid_request', message: 'Request payload must be a JSON object.' },
+      };
+    }
+    const hasWrappedEnvelope = Object.hasOwn(payload, 'envelope')
+      && payload.envelope
+      && typeof payload.envelope === 'object'
+      && !Array.isArray(payload.envelope);
+    const envelope = hasWrappedEnvelope ? payload.envelope : payload;
+    if (Object.hasOwn(payload, 'principal') || Object.hasOwn(envelope, 'principal')) {
+      return {
+        success: false,
+        error: { code: 'invalid_request', message: 'Request-supplied principal is forbidden.' },
+      };
+    }
+    try {
+      return await engine.processOperation(envelope, vaultRoot, {});
+    } catch (err) {
+      return {
+        success: false,
+        error: { code: 'internal_error', message: err.message },
+      };
+    }
+  };
+}
 
 export async function run(argv) {
   if (wantsHelp(argv)) {
@@ -17,34 +53,22 @@ Execute Operation Contract requests from stdin and emit JSON responses to stdout
 Accepts a single JSON object, a JSON array of requests, or newline-delimited JSON (NDJSON).
 
 Options:
-  --vault <dir>       Path to the target vault directory (default: '.')
-  --registry <dir>    Path to registry directory
-  --extension <file>  Path to extension registry file
-  --stream            Process input as continuous newline-delimited JSON stream
-  --help, -h          Show help`);
+  --vault <dir>            Path to the target vault directory (default: '.')
+  --registry <dir>         Path to registry directory
+  --extension <file>       Path to extension registry file
+  --no-legacy-wildcard     Reject unverified legacy system/admin role wildcards
+  --stream                 Process input as continuous newline-delimited JSON stream
+  --help, -h               Show help`);
     return;
   }
 
-  const { flags } = parseArgs(argv, { booleans: ['stream'] });
-  const vaultRoot = path.resolve(flags.vault || '.');
-  const engine = createEngine({
+  const { flags } = parseArgs(argv, { booleans: ['stream', 'no-legacy-wildcard'] });
+  const processOne = createBridgeProcessor({
+    vault: flags.vault || '.',
     registryDir: flags.registry,
     extensionFile: flags.extension,
+    allowLegacySystemWildcard: !flags['no-legacy-wildcard'],
   });
-
-  const processOne = async (payload) => {
-    const envelope = payload?.envelope || payload;
-    const callOptions = {};
-    if (payload?.principal) callOptions.principal = payload.principal;
-    try {
-      return await engine.processOperation(envelope, vaultRoot, callOptions);
-    } catch (err) {
-      return {
-        success: false,
-        error: { code: 'internal_error', message: err.message },
-      };
-    }
-  };
 
   if (flags.stream) {
     const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
