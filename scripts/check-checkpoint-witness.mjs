@@ -8,6 +8,7 @@ import {spawnSync} from 'node:child_process';
 import tls from 'node:tls';
 import {createCheckpointWitnessHttpsServer,createCheckpointWitnessHttpsRequest} from '../src/checkpoint-witness-http.mjs';
 import {JsonlEventStore,createCanonicalEvent,exportEventBatch} from '../src/events.mjs';
+import {JsonlEventStore as PublicJsonlEventStore} from '@gregiteen/ssss-cli/events';
 import {openActionJournalWitness} from '../src/action-authorization.mjs';
 import {createCheckpointWitnessService,createCheckpointWitnessClient,createWitnessedEventCommit} from '../src/checkpoint-witness.mjs';
 
@@ -89,6 +90,46 @@ test('unwitnessed replica suffix and truncated replica deny reads and advances',
  const g=await fixture(t),d=g.makeClient(),b=await g.append();assert(await d.advance(null,b.next,b.event));
  await fs.truncate(path.join(g.dir,'replica',workspaceId+'.jsonl'),0);
  await assert.rejects(d.read());
+});
+
+test('public events export restores only exact independently witnessed original writer suffix',async t=>{
+  assert.equal(PublicJsonlEventStore,JsonlEventStore);
+  assert.equal(typeof PublicJsonlEventStore.prototype.restoreWitnessedBatch,'function');
+  const f=await fixture(t),client=f.makeClient(),a=await f.append();
+  assert(await client.advance(null,a.next,a.event));
+  const file=path.join(f.dir,'source',workspaceId+'.jsonl'),prefix=await fs.readFile(file);
+  const b=await f.append();assert(await client.advance(a.next,b.next,b.event));
+  const c=await f.append();assert(await client.advance(b.next,c.next,c.event));
+  const complete=await fs.readFile(file),target=await client.read();
+  assert.deepEqual(target,c.next);
+  const suffix=await exportEventBatch(f.replica,{workspaceId,after:a.next,limit:2,resolveKey});
+  assert.equal(suffix.events.length,2);assert.deepEqual(suffix.end,target);
+  // Fault injection is confined to the disposable fixture's original writer.
+  await fs.writeFile(file,prefix);
+  const options={workspaceId,resolveKey,expectedCheckpoint:target};
+  const recovered=new PublicJsonlEventStore(path.join(f.dir,'source'),{allowWitnessedRestore:true,signing:{keyId:'writer',privateKey:writer.privateKey},requirePostQuantum:true});
+  assert.equal((await recovered.verify(options)).first_break.code,'checkpoint_missing');
+  const unchanged=async()=>assert.deepEqual(await fs.readFile(file),prefix);
+  await assert.rejects(f.source.restoreWitnessedBatch(suffix,options),/explicitly enabled/);await unchanged();
+  await assert.rejects(f.replica.restoreWitnessedBatch(suffix,options),/original writer/);
+  await assert.rejects(recovered.restoreWitnessedBatch(suffix,{workspaceId,resolveKey}),/checkpoint/i);await unchanged();
+  await assert.rejects(recovered.restoreWitnessedBatch(suffix,{...options,resolveKey:()=>null}),/prefix|signature/i);await unchanged();
+  await assert.rejects(recovered.restoreWitnessedBatch(suffix,{...options,expectedCheckpoint:b.next}),/exact witnessed/);await unchanged();
+  const tampered=structuredClone(suffix);tampered.events[1].payload.value='changed';
+  await assert.rejects(recovered.restoreWitnessedBatch(tampered,options),/chain|signature/i);await unchanged();
+  const invalid=Buffer.concat([prefix,Buffer.from('{invalid}\n')]);await fs.writeFile(file,invalid);
+  const reopenedBad=new PublicJsonlEventStore(path.join(f.dir,'source'),{allowWitnessedRestore:true});
+  await assert.rejects(reopenedBad.restoreWitnessedBatch(suffix,options),/Invalid local recovery prefix/);
+  assert.deepEqual(await fs.readFile(file),invalid);await fs.writeFile(file,prefix);
+  const reopened=new PublicJsonlEventStore(path.join(f.dir,'source'),{allowWitnessedRestore:true,signing:{keyId:'writer',privateKey:writer.privateKey},requirePostQuantum:true});
+  const result=await reopened.restoreWitnessedBatch(suffix,options);
+  assert.deepEqual(result,{appended:2,checkpoint:target});
+  assert.deepEqual(await fs.readFile(file),complete);
+  const verified=await reopened.verify({...options,requirePostQuantum:true});
+  assert(verified.ok);assert.equal(verified.signatures_verified,3);assert.deepEqual(verified.checkpoint,target);
+  assert.deepEqual(await client.read(),target);
+  await assert.rejects(reopened.restoreWitnessedBatch(suffix,options),/different checkpoint|exact witnessed/);
+  assert.deepEqual(await fs.readFile(file),complete);
 });
 
 test('native commit is returned only after independent event witness, uncertain append blocks future effects',async t=>{

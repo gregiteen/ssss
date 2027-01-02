@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- Explicitly enabled original-writer recovery through the public events export: restore only an independently authenticated, exact missing ML-DSA-87 signed suffix, preserve the original sealed bytes, and verify the complete restored head. No new signature or authorization is created.
+- Opt-in strict reference engine profile and effect-boundary tests. Strict mode requires verified principals, forbids the legacy wildcard, requires post-quantum event verification and disables system bypass by default.
+
+### Fixed
+- Hardened verification-host effect boundaries and bridge principal handling; reject injected principals rather than treating caller-supplied identity as authenticated.
+- Regression for the public package export restores a synthetic exact witnessed writer suffix and rejects disabled recovery, replica stores, bad checkpoints/keys, tampering, invalid local prefixes and repeated restoration.
+
+### Behavior changes hosts should check
+- These capabilities are not in published 0.18.0. A new version, clean-tag package export/content check, full release gates and explicit downstream upgrade are required. Recovery requires independent witness authentication and host authorization; no live restoration is implied.
 
 ## [0.18.0] - 2026-12-17
 ### Added
